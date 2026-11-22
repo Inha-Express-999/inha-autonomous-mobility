@@ -201,3 +201,57 @@ def test_storage_error_remains_visible_without_resuming_control(tmp_path, monkey
     assert s.state()["recovery"]["status"] == "STORAGE_FAILED"
     with pytest.raises(ValueError, match="RECOVERY_STORAGE_FAILED"):
         p.observation("V01", token, p.vehicles["V01"].ego.model_copy(update={"tick": 2}))
+
+
+def test_three_vehicle_recovery_keeps_assignments_when_reconnecting_out_of_order(tmp_path):
+    """Synthetic observations check isolation, not simultaneous Physics driving."""
+    s, physical, token, wall = setup()
+    attach(s, tmp_path / "fleet.db")
+    tokens = {"V01": token}
+    pose = physical.vehicles["V01"].ego
+    for identifier in ("V02", "V03"):
+        tokens[identifier] = physical.connect(identifier)
+        physical.observation(identifier, tokens[identifier], pose.model_copy())
+    commands = [CreateRequest(command_id=f"fleet-{i}", owner_id=f"owner-{i}",
+        service_type="PASSENGER", pickup_landmark_id="library",
+        dropoff_landmark_id="hitech") for i in range(3)]
+    ids = [s.submit(command).request.id for command in commands]
+    for _ in range(40):
+        wall[0] += .2
+        for identifier, session_token in tokens.items():
+            ego = physical.vehicles[identifier].ego
+            physical.observation(identifier, session_token, ego.model_copy(update={"tick": ego.tick + 1}))
+        s.advance()
+        if len(s.physical_dispatch.jobs) == 3:
+            break
+    assignments = {rid: s.service.requests[rid].vehicle_id for rid in ids}
+    assert set(assignments.values()) == {"V01", "V02", "V03"}
+    old_missions = {rid: s.physical_dispatch.jobs[rid].mission_id for rid in ids}
+    s.checkpoint()
+    restored = DemoSession(wall_clock=lambda: wall[0], recovery_path=tmp_path / "fleet.db")
+    restored.physical.clock = lambda: wall[0]
+    restored.advance()
+    assert not restored.physical.vehicles
+    assert set(restored.recovery_state()["pending_vehicles"]) == set(tokens)
+    connected = set()
+    for identifier in ("V03", "V01", "V02"):
+        fresh_token = restored.physical.connect(identifier)
+        ego = physical.vehicles[identifier].ego.model_copy(update={"run_id": restored.run_id, "tick": 1})
+        restored.physical.observation(identifier, fresh_token, ego)
+        restored.advance()
+        connected.add(identifier)
+        for rid, assigned in assignments.items():
+            assert restored.service.requests[rid].vehicle_id == assigned
+            job = restored.physical_dispatch.jobs[rid]
+            if assigned in connected:
+                assert job.mission_id != old_missions[rid]
+                assert job.mission_id == restored.physical.vehicles[assigned].mission_id
+            else:
+                assert assigned not in restored.physical.vehicles
+                assert job.reason == "WAITING_FRESH_PHYSICS"
+    assert restored.recovery_state()["status"] == "RESTORED"
+    assert restored.recovery_state()["restored_requests"] == 3
+    for command, rid in zip(commands, ids):
+        assert restored.submit(command).request.id == rid
+    assert len(restored.service.requests) == 3
+    assert len(restored.physical_dispatch.jobs) == 3

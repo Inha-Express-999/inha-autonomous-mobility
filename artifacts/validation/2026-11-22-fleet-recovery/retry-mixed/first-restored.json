@@ -1,0 +1,351 @@
+{
+  "run_id": "d88b4831e84b46eead4cd037f8a17bba",
+  "geometry_hash": "881064a03d85ff5067998b761d0124d3fadcb6c15113dab45daee52fa36f29ec",
+  "time_s": 402.68699999991804,
+  "speed": 1.0,
+  "paused": false,
+  "planner": "astar",
+  "dispatch": "fifo",
+  "recovery": {
+    "status": "WAITING_OBSERVATION",
+    "enabled": true,
+    "restored_requests": 3,
+    "pending_vehicles": [
+      "V01",
+      "V02",
+      "V03"
+    ]
+  },
+  "physical_dispatch": "fifo",
+  "physical_dispatch_diagnostics": {
+    "queued": 0,
+    "available": [],
+    "cached_candidates": 0,
+    "candidate_failures": {}
+  },
+  "map_version": "inha-osm-unity-v2",
+  "vehicles": [
+    {
+      "id": "V01",
+      "home_hub_id": "main_gate",
+      "home_name": "정문",
+      "position": [
+        -40.85899130804372,
+        -321.4633004290494
+      ],
+      "phase": "CHARGING",
+      "remaining_s": 91.74215726573345,
+      "remaining_wh": 1490.321348523703,
+      "soc": 0.7451606742618515,
+      "destination": null,
+      "routes": [],
+      "request_id": null,
+      "departed_at_s": null,
+      "trajectory": [],
+      "position_unity": {
+        "x": -40.80700415696088,
+        "y": 0.0,
+        "z": -321.4457924498224
+      }
+    },
+    {
+      "id": "V02",
+      "home_hub_id": "rear_gate",
+      "home_name": "후문",
+      "position": [
+        259.1489020187029,
+        61.16660728456404
+      ],
+      "phase": "CHARGING",
+      "remaining_s": 40.11815076095644,
+      "remaining_wh": 1777.1213846613532,
+      "soc": 0.8885606923306766,
+      "destination": null,
+      "routes": [],
+      "request_id": null,
+      "departed_at_s": null,
+      "trajectory": [],
+      "position_unity": {
+        "x": 258.83105049297455,
+        "y": 0.0,
+        "z": 61.1592116317712
+      }
+    },
+    {
+      "id": "V03",
+      "home_hub_id": "west_field_parking",
+      "home_name": "운동장 옆 주차장",
+      "position": [
+        -312.6637858403053,
+        55.798580885198646
+      ],
+      "phase": "CHARGING",
+      "remaining_s": 88.14746629051632,
+      "remaining_wh": 1510.291853941576,
+      "soc": 0.755145926970788,
+      "destination": null,
+      "routes": [],
+      "request_id": null,
+      "departed_at_s": null,
+      "trajectory": [],
+      "position_unity": {
+        "x": -312.28009607983364,
+        "y": 0.0,
+        "z": 55.78964599982385
+      }
+    }
+  ],
+  "requests": [
+    {
+      "id": "req-00000001-592f56403f78",
+      "owner_id": "fleet-validation-0",
+      "service_type": "PASSENGER",
+      "status": "COMPLETED",
+      "created_s": 0.0,
+      "pickup_landmark_id": "anniversary_60",
+      "dropoff_landmark_id": "biryong_plaza",
+      "pickup_stop_id": "anniversary_60_road_candidate",
+      "dropoff_stop_id": "biryong_plaza_road_candidate",
+      "service_needs": {
+        "requires_step_free": false,
+        "wheelchair_slots": 0,
+        "boarding_assistance": false
+      },
+      "party_size": 1,
+      "cargo_kg": 0.0,
+      "latest_arrival_s": null,
+      "eta_s": null,
+      "vehicle_id": "V03",
+      "reason": "UNKNOWN"
+    },
+    {
+      "id": "req-00000002-df3eab7b34bc",
+      "owner_id": "fleet-validation-1",
+      "service_type": "PASSENGER",
+      "status": "IN_TRANSIT",
+      "created_s": 0.0,
+      "pickup_landmark_id": "anniversary_60",
+      "dropoff_landmark_id": "biryong_plaza",
+      "pickup_stop_id": "anniversary_60_road_candidate",
+      "dropoff_stop_id": "biryong_plaza_road_candidate",
+      "service_needs": {
+        "requires_step_free": false,
+        "wheelchair_slots": 0,
+        "boarding_assistance": false
+      },
+      "party_size": 1,
+      "cargo_kg": 0.0,
+      "latest_arrival_s": null,
+      "eta_s": null,
+      "vehicle_id": "V02",
+      "reason": "UNKNOWN"
+    },
+    {
+      "id": "req-00000003-b86b38a7e814",
+      "owner_id": "fleet-validation-2",
+      "service_type": "PASSENGER",
+      "status": "COMPLETED",
+      "created_s": 0.0,
+      "pickup_landmark_id": "anniversary_60",
+      "dropoff_landmark_id": "biryong_plaza",
+      "pickup_stop_id": "anniversary_60_road_candidate",
+      "dropoff_stop_id": "biryong_plaza_road_candidate",
+      "service_needs": {
+        "requires_step_free": false,
+        "wheelchair_slots": 0,
+        "boarding_assistance": false
+      },
+      "party_size": 1,
+      "cargo_kg": 0.0,
+      "latest_arrival_s": null,
+      "eta_s": null,
+      "vehicle_id": "V01",
+      "reason": "UNKNOWN"
+    }
+  ],
+  "queue": [],
+  "vehicle_fifo": [],
+  "waiting_reasons": {},
+  "completed": 2,
+  "charging_sessions": [
+    {
+      "vehicle_id": "V01",
+      "started_at_s": 402.51599999994505,
+      "ends_at_s": 494.4291572656515,
+      "initial_wh": 1489.371348523853,
+      "completed": false,
+      "interrupted": false
+    },
+    {
+      "vehicle_id": "V02",
+      "started_at_s": 402.51599999994505,
+      "ends_at_s": 442.8051507608745,
+      "initial_wh": 1776.1713846615032,
+      "completed": false,
+      "interrupted": false
+    },
+    {
+      "vehicle_id": "V03",
+      "started_at_s": 402.51599999994505,
+      "ends_at_s": 490.83446629043436,
+      "initial_wh": 1509.341853941726,
+      "completed": false,
+      "interrupted": false
+    }
+  ],
+  "events": [
+    {
+      "id": "charge:2:start",
+      "time_s": 402.51599999994505,
+      "text": "V03 운동장 옆 주차장 충전 시작"
+    },
+    {
+      "id": "charge:1:start",
+      "time_s": 402.51599999994505,
+      "text": "V02 후문 충전 시작"
+    },
+    {
+      "id": "charge:0:start",
+      "time_s": 402.51599999994505,
+      "text": "V01 정문 충전 시작"
+    },
+    {
+      "id": "req-00000003-b86b38a7e814:created",
+      "time_s": 0.0,
+      "text": "요청 03 접수 · 비룡플라자"
+    },
+    {
+      "id": "req-00000002-df3eab7b34bc:created",
+      "time_s": 0.0,
+      "text": "요청 02 접수 · 비룡플라자"
+    },
+    {
+      "id": "req-00000001-592f56403f78:created",
+      "time_s": 0.0,
+      "text": "요청 01 접수 · 비룡플라자"
+    }
+  ],
+  "physical_transport_events": [
+    {
+      "phase": "TO_PICKUP",
+      "request_id": "req-00000001-592f56403f78",
+      "time_s": 0.0,
+      "vehicle_id": "V03"
+    },
+    {
+      "phase": "TO_PICKUP",
+      "request_id": "req-00000002-df3eab7b34bc",
+      "time_s": 0.045999999972991645,
+      "vehicle_id": "V02"
+    },
+    {
+      "phase": "TO_PICKUP",
+      "request_id": "req-00000003-b86b38a7e814",
+      "time_s": 0.10900000005494803,
+      "vehicle_id": "V01"
+    },
+    {
+      "phase": "PICKUP_SERVICE",
+      "request_id": "req-00000001-592f56403f78",
+      "time_s": 96.18700000003446,
+      "vehicle_id": "V03"
+    },
+    {
+      "phase": "TO_DROPOFF",
+      "request_id": "req-00000001-592f56403f78",
+      "time_s": 99.32799999997951,
+      "vehicle_id": "V03"
+    },
+    {
+      "phase": "PICKUP_SERVICE",
+      "request_id": "req-00000003-b86b38a7e814",
+      "time_s": 111.18700000003446,
+      "vehicle_id": "V01"
+    },
+    {
+      "phase": "TO_DROPOFF",
+      "request_id": "req-00000003-b86b38a7e814",
+      "time_s": 114.31200000003446,
+      "vehicle_id": "V01"
+    },
+    {
+      "phase": "TO_DROPOFF",
+      "request_id": "req-00000001-592f56403f78",
+      "time_s": 205.3279999999795,
+      "vehicle_id": "V03"
+    },
+    {
+      "phase": "TO_PICKUP",
+      "request_id": "req-00000002-df3eab7b34bc",
+      "time_s": 205.375,
+      "vehicle_id": "V02"
+    },
+    {
+      "phase": "TO_DROPOFF",
+      "request_id": "req-00000003-b86b38a7e814",
+      "time_s": 205.43700000003446,
+      "vehicle_id": "V01"
+    },
+    {
+      "phase": "DROPOFF_SERVICE",
+      "request_id": "req-00000003-b86b38a7e814",
+      "time_s": 294.0929999999935,
+      "vehicle_id": "V01"
+    },
+    {
+      "phase": "RETURN_PENDING",
+      "request_id": "req-00000003-b86b38a7e814",
+      "time_s": 297.14000000001397,
+      "vehicle_id": "V01"
+    },
+    {
+      "phase": "RETURNING",
+      "request_id": "req-00000003-b86b38a7e814",
+      "time_s": 297.18700000003446,
+      "vehicle_id": "V01"
+    },
+    {
+      "phase": "DROPOFF_SERVICE",
+      "request_id": "req-00000001-592f56403f78",
+      "time_s": 350.655999999959,
+      "vehicle_id": "V03"
+    },
+    {
+      "phase": "PICKUP_SERVICE",
+      "request_id": "req-00000002-df3eab7b34bc",
+      "time_s": 353.655999999959,
+      "vehicle_id": "V02"
+    },
+    {
+      "phase": "RETURN_PENDING",
+      "request_id": "req-00000001-592f56403f78",
+      "time_s": 353.85900000005495,
+      "vehicle_id": "V03"
+    },
+    {
+      "phase": "RETURNING",
+      "request_id": "req-00000001-592f56403f78",
+      "time_s": 353.93700000003446,
+      "vehicle_id": "V03"
+    },
+    {
+      "phase": "TO_DROPOFF",
+      "request_id": "req-00000002-df3eab7b34bc",
+      "time_s": 356.780999999959,
+      "vehicle_id": "V02"
+    }
+  ],
+  "battery_policy": {
+    "capacity_wh": 2000.0,
+    "initial_wh": 2000.0,
+    "wh_per_m": 0.35,
+    "auxiliary_power_w": 50.0,
+    "reserve_fraction": 0.15,
+    "charge_trigger_fraction": 0.3,
+    "charging_power_w": 20000.0,
+    "passenger_load_fraction": 0.05,
+    "cargo_load_fraction_per_kg": 0.01,
+    "charge_when_idle": true
+  },
+  "simulation_only": true
+}

@@ -1,0 +1,14 @@
+{
+  "status": "PASS",
+  "scope": "HTTP snapshots; not braking latency or collision evidence",
+  "resumed_vehicles": [
+    "V01",
+    "V02",
+    "V03"
+  ],
+  "assignments": {
+    "req-00000001-592f56403f78": "V03",
+    "req-00000002-df3eab7b34bc": "V02",
+    "req-00000003-b86b38a7e814": "V01"
+  }
+}

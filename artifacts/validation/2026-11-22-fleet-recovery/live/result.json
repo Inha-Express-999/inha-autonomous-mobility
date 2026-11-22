@@ -1,0 +1,5 @@
+{
+  "status": "BLOCKED_BEFORE_RESTART",
+  "scope": "HTTP snapshots; not braking latency or collision evidence",
+  "reason": "V02 remained stopped by LiDAR TTC/stopping-distance risk; all-three-moving gate not observed. Server was not stopped."
+}
