@@ -1,0 +1,46 @@
+FF                                                                       [100%]
+================================== FAILURES ===================================
+_ test_battery_shortfall_skips_vehicle_without_rotating_other_ready_vehicles __
+
+    def test_battery_shortfall_skips_vehicle_without_rotating_other_ready_vehicles():
+        service = fleet()
+        service.batteries["V01"].remaining_wh = 350
+        request = submit(service, 1)
+        assert request.vehicle_id == "V02"
+        assert not service.vehicles["V01"].available
+        assert service.virtual_state()["batteries"]["V01"]["state"] == "CHARGING"
+        session = service.charges[0]
+        service.step(session.ends_at_s)
+        # At 20 kW V02 has returned but is still replenishing its trip energy.
+        assert service.trips[request.id].returned
+>       assert service.virtual_state()["batteries"]["V02"]["state"] == "CHARGING"
+E       AssertionError: assert 'READY' == 'CHARGING'
+E         
+E         - CHARGING
+E         + READY
+
+backend\tests\test_battery_fleet.py:90: AssertionError
+______________ test_hitech_break_is_old_crop_not_absent_osm_road ______________
+
+report = {'excluded_ways': [{'osm_way_id': '71382408', 'reason': 'TURN_RESTRICTION_REQUIRES_STATEFUL_ROUTER', 'tags': {'highway...n.', 'Missing cache connectivity does not prove a real-world road is absent.'], 'runtime_geometry_changed': False, ...}
+
+    def test_hitech_break_is_old_crop_not_absent_osm_road(report):
+        hitech = next(t for t in report["targets"] if t["landmark_id"] == "hitech")
+        best = hitech["best_candidate"]
+>       assert best["osm_way_id"] == "481241714"
+E       AssertionError: assert '216916382' == '481241714'
+E         
+E         - 481241714
+E         + 216916382
+
+backend\tests\test_connection_audit.py:110: AssertionError
+============================== warnings summary ===============================
+..\inha-map-update-20261114\.venv\Lib\site-packages\fastapi\testclient.py:1
+  C:\Users\leeta\Documents\Codex\inha-map-update-20261114\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED backend\tests\test_battery_fleet.py::test_battery_shortfall_skips_vehicle_without_rotating_other_ready_vehicles
+FAILED backend\tests\test_connection_audit.py::test_hitech_break_is_old_crop_not_absent_osm_road
+2 failed, 1 warning in 5.59s
