@@ -37,6 +37,26 @@ def build_profiles(graph, geometry_hash, root):
                 continue
             way = str(road.get("osmId", road["id"].split("_")[0])).removeprefix("way/")
             widths.setdefault(way, []).append((width, name))
+    # Fallback only: the scene restored asphalt for some graph ways from the
+    # stored OSM extension export (Docs/ROAD_CONNECTION_REPAIR.md). Its widths
+    # are synthetic visual assumptions and never override the sources above.
+    name = "Assets/CampusSim/Data/road_extensions.json"
+    path = Path(root) / name
+    graph_ways = {e.key.split(":")[0] for e in graph.edges}
+    primary_ways = set(widths)
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        added = False
+        for road in json.loads(text).get("roads", []):
+            way = str(road.get("osmId", road["id"].split("_")[0])).removeprefix("way/")
+            width = road.get("width")
+            if (way in primary_ways or way not in graph_ways or road.get("pedestrian") or
+                    not isinstance(width, (int, float)) or not math.isfinite(width) or width <= 0):
+                continue
+            widths.setdefault(way, []).append((width, name))
+            added = True
+        if added:
+            sources[name] = hashlib.sha256(text.encode()).hexdigest()
     pairs = {(e.u, e.v, e.key.split(":")[0]) for e in graph.edges}
     profiles = []
     for edge in sorted(graph.edges, key=lambda e: e.id):
@@ -81,12 +101,26 @@ def shift(point, direction, offset):
     return (point[0] + direction[1] * offset, point[1] - direction[0] * offset)
 
 
+def reverse_twin(graph, edge):
+    """The opposite-direction edge of the same road way, if the graph has one."""
+    base = edge.key[:-1] if edge.key[-1:] in {"f", "r"} else None
+    return next((e for e in graph._outgoing[edge.v]
+                 if e.v == edge.u and base is not None and e.key[:-1] == base), None)
+
+
+def is_uturn(previous, following):
+    return following.u == previous.v and following.v == previous.u and following.key[:-1] == previous.key[:-1]
+
+
 def directed_lane_route(graph, costs, incoming, goal, profiles, coordinates, minimum_radius,
-                        algorithm="astar"):
+                        algorithm="astar", uturn=None, uturn_cost_s=30.):
     """A* or Dijkstra over directed edges; a node alone loses turn feasibility.
 
     Returns following edges (excluding incoming), or None. The same geometric
     connector validation used for execution rejects unavailable turns during search.
+    ``uturn(edge)`` (optional) admits a checked turnaround near the end of
+    ``edge`` onto its reverse twin, paying ``uturn_cost_s``; callers execute it
+    as a stop + three-point turn, never as a lane connector.
     """
     from heapq import heappop, heappush
     from campus_sim.planning import AStarPlanner
@@ -113,11 +147,17 @@ def directed_lane_route(graph, costs, incoming, goal, profiles, coordinates, min
         for following in graph._outgoing[edge.v]:
             if not following.vehicle_allowed or following.stairs:
                 continue
-            try:
-                lane_path([parts[edge.id], parts[following.id]], minimum_radius)
-            except ValueError:
-                continue
-            candidate = cost + costs.costs_s[following.id]
+            extra = 0.
+            if uturn is not None and is_uturn(edge, following):
+                if not uturn(edge):
+                    continue
+                extra = uturn_cost_s
+            else:
+                try:
+                    lane_path([parts[edge.id], parts[following.id]], minimum_radius)
+                except ValueError:
+                    continue
+            candidate = cost + costs.costs_s[following.id] + extra
             if candidate < best.get(following.id, math.inf):
                 best[following.id] = candidate
                 parent[following.id] = identifier
@@ -133,7 +173,8 @@ def lane_path(parts, minimum_radius):
     corners/U-turns are rejected instead of joining lanes with a sharp chord.
     """
     segments = []
-    for points, offset in parts:
+    owners = []  # Index of the part each (merged) segment starts in.
+    for index, (points, offset) in enumerate(parts):
         for a, b in zip(points, points[1:]):
             if math.dist(a, b) < .01:
                 continue
@@ -144,11 +185,19 @@ def lane_path(parts, minimum_radius):
                     segments[-1] = (segments[-1][0], b, offset)
                     continue
             segments.append((a, b, offset))
+            owners.append(index)
     if not segments:
         raise ValueError("No lane geometry")
     starts = [shift(a, unit(a, b), offset) for a, b, offset in segments]
     ends = [shift(b, unit(a, b), offset) for a, b, offset in segments]
     curves = {}
+    # Junction connectors: preferred trim, and the tightest trim whose lane
+    # curve radius stays within steering capability. A connector may use the
+    # whole adjacent segment when that segment's other end is a collinear
+    # vertex inside the same road part; otherwise it gets half, as before. The
+    # rule never depends on neighbouring parts, so a pair accepted during route
+    # search is still accepted when the full route is built.
+    junctions = []
     for i in range(len(segments) - 1):
         a, b, offset1 = segments[i]
         c, d, offset2 = segments[i + 1]
@@ -160,20 +209,58 @@ def lane_path(parts, minimum_radius):
         if abs(turn) > math.radians(135):
             raise ValueError("U-turn lane connector requires a dedicated manoeuvre")
         if abs(turn) < .035 and abs(offset1 - offset2) < .01:
+            junctions.append(None)
+            continue
+        if abs(turn) < .035:
+            junctions.append(dict(turn=turn, preferred=4., minimum=4., offset=0.))
+            continue
+        offset = (offset1 + offset2) / 2
+        signed = offset if turn < 0 else -offset
+        preferred_radius = max(3., minimum_radius * 1.25, max(offset1, offset2) + 1)
+        lane_floor = minimum_radius * 1.05  # Simulation tuning margin on capability.
+        junctions.append(dict(turn=turn, offset=signed,
+                              preferred=(preferred_radius + signed) * math.tan(abs(turn) / 2),
+                              minimum=min(lane_floor, preferred_radius + signed) * math.tan(abs(turn) / 2)))
+
+    def free_end(junction_index):
+        # Interior collinear vertex: no connector there in any route.
+        return (0 <= junction_index < len(junctions) and junctions[junction_index] is None and
+                owners[junction_index] == owners[junction_index + 1])
+
+    trims = []
+    for i, junction in enumerate(junctions):
+        if junction is None:
+            trims.append(0.)
+            continue
+        allowed = junction["preferred"]
+        for k, other in ((i, i - 1), (i + 1, i + 1)):
+            length = math.dist(segments[k][0], segments[k][1])
+            allowed = min(allowed, length * .98 - .02 if free_end(other) else length * .49)
+        trims.append(allowed if allowed >= junction["minimum"] else None)
+    for i in range(len(segments) - 1):
+        a, b, offset1 = segments[i]
+        c, d, offset2 = segments[i + 1]
+        incoming, outgoing = unit(a, b), unit(c, d)
+        junction, trim = junctions[i], trims[i]
+        if junction is None or (trim is None and abs(junction["turn"]) <= math.radians(60) and abs(offset1 - offset2) < .01):
+            # Collinear, or a densely sampled bend too short for a connector:
+            # join the offset lines at their mitre point; pursuit smooths it.
             normal1, normal2 = (incoming[1], -incoming[0]), (outgoing[1], -outgoing[0])
             denominator = 1 + sum(incoming[j] * outgoing[j] for j in (0, 1))
             joint = tuple(b[j] + offset1 * (normal1[j] + normal2[j]) / denominator for j in (0, 1))
             ends[i] = starts[i + 1] = joint
             continue
-        radius = max(3., minimum_radius * 1.25, max(offset1, offset2) + 1)
-        if abs(turn) < .035:
-            trim, handle = 4., 8. / 3
-        else:
-            offset = (offset1 + offset2) / 2
-            trim = (radius + offset if turn < 0 else radius - offset) * math.tan(abs(turn) / 2)
-            handle = 4 / 3 * radius * math.tan(abs(turn) / 4)
-        if trim >= math.dist(a, b) * .49 or trim >= math.dist(c, d) * .49:
+        if trim is None:
             raise ValueError("Insufficient road length for a feasible lane connector")
+        turn = junction["turn"]
+        if abs(turn) < .035:
+            handle = 8. / 3
+        elif trim >= junction["preferred"] - 1e-9:
+            radius = trim / math.tan(abs(turn) / 2) - junction["offset"]
+            handle = 4 / 3 * radius * math.tan(abs(turn) / 4)  # Unchanged preferred shape.
+        else:
+            lane_radius = trim / math.tan(abs(turn) / 2)
+            handle = 4 / 3 * lane_radius * math.tan(abs(turn) / 4)
         start = tuple(ends[i][j] - incoming[j] * trim for j in (0, 1))
         end = tuple(starts[i + 1][j] + outgoing[j] * trim for j in (0, 1))
         p1 = tuple(start[j] + incoming[j] * handle for j in (0, 1))
@@ -186,7 +273,11 @@ def lane_path(parts, minimum_radius):
         ends[i], starts[i + 1], curves[i] = start, end, curve
     result = []
     for i in range(len(segments)):
-        if math.dist(starts[i], ends[i]) < .01:
+        a, b, _ = segments[i]
+        direction = unit(a, b)
+        # Connectors may meet on a very short piece (zero-length straight); only
+        # connectors that cross each other (reversed straight) are invalid.
+        if sum((ends[i][j] - starts[i][j]) * direction[j] for j in (0, 1)) < -.01:
             raise ValueError("Overlapping lane connectors")
         result.extend([starts[i], ends[i]])
         result.extend(curves.get(i, []))

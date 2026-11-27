@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from campus_sim.map_coordinates import MapCoordinates, projection
 from campus_sim.planning import AStarPlanner, DijkstraPlanner, NoPath, RoadGraph, CostSnapshot
-from campus_sim.lanes import LaneProfiles, lane_path, directed_lane_route, shift, unit
+from campus_sim.lanes import LaneProfiles, lane_path, directed_lane_route, is_uturn, shift, unit
 
 
 class StrictModel(BaseModel):
@@ -256,6 +256,64 @@ class PhysicalVehicle:
     lidar_environment: tuple | None = None
     lidar_rrt_status: str = "NOT_REQUESTED"
     lidar_rrt_at_s: float = -10.
+    pending_command: AutoMission | None = None  # Re-plan on reaching a turnaround spot.
+    active_command: AutoMission | None = None  # Last accepted mission, for re-planning.
+    recoverable: bool = False  # Controller-set OFF_ROUTE that may be re-planned.
+    stationary_since: float | None = None
+    recover_at_s: float = -10.
+    recoveries: int = 0
+    creep_since: float | None = None
+    creep_boost_mps: float = 0.
+    merge_m: float = 0.  # Opening diagonal merge onto the lane (route metres).
+    merge_offset_m: float = 0.
+    merge_point: tuple | None = None  # Ties the merge state to the route it was planned for.
+    lane_edge_ids: list = field(default_factory=list)
+    lidar_hold_since: float | None = None
+    avoid_edges: dict = field(default_factory=dict)  # edge id -> wall-clock expiry.
+    turn_min_reverse_m: float = 0.  # Back away this far before turning (obstacle ahead).
+    turn_hold_since: float | None = None
+    trail: list = field(default_factory=list)  # Recent driven (x, z, heading), oldest first.
+
+
+def route_length_of(points):
+    return sum(math.dist(a, b) for a, b in zip(points, points[1:]))
+
+
+def merge_ahead(lane_points, offset_m):
+    """Join the lane a few metres ahead instead of beside the body.
+
+    The first lane point is the projection beside the vehicle; starting there
+    makes the opening segment perpendicular to the body. Skip lane points within
+    a merge distance proportional to the lateral offset (never the last one).
+    """
+    merge = min(12., 4. * offset_m) if offset_m > .3 else 0.
+    total = route_length_of(lane_points)
+    merge = min(merge, total * .5)
+    if merge <= 0:
+        return lane_points
+    walked = 0.
+    for index, (a, b) in enumerate(zip(lane_points, lane_points[1:])):
+        step = math.dist(a, b)
+        if walked + step >= merge and step > 0:
+            ratio = (merge - walked) / step
+            return [tuple(a[j] + ratio * (b[j] - a[j]) for j in (0, 1)), *lane_points[index + 1:]]
+        walked += step
+    return lane_points
+
+
+def truncate_route(points, back_m):
+    """Drop the last ``back_m`` metres of a polyline (interpolating the new end)."""
+    keep = route_length_of(points) - back_m
+    result, walked = [points[0]], 0.
+    for a, b in zip(points, points[1:]):
+        segment = math.dist(a, b)
+        if walked + segment >= keep:
+            ratio = (keep - walked) / segment if segment > 0 else 0.
+            result.append(tuple(a[j] + ratio * (b[j] - a[j]) for j in (0, 1)))
+            return result
+        result.append(b)
+        walked += segment
+    return result
 
 
 class UnityDriveSession:
@@ -326,7 +384,16 @@ class UnityDriveSession:
         self.session.clock.speed = 1.
         self.session.clock.paused = False
 
-    def mission(self, vehicle_id, command: AutoMission, *, _allow_turn=True, _preview=False):
+    def mission(self, vehicle_id, command: AutoMission, *, _allow_turn=True, _preview=False, _depth=0):
+        result = self._plan_mission(vehicle_id, command, _allow_turn=_allow_turn, _preview=_preview, _depth=_depth)
+        if not _preview:
+            vehicle = self.vehicles[vehicle_id]
+            vehicle.active_command = command
+            vehicle.recoverable = False
+            vehicle.stationary_since = None
+        return result
+
+    def _plan_mission(self, vehicle_id, command: AutoMission, *, _allow_turn=True, _preview=False, _depth=0):
         vehicle = self.vehicles.get(vehicle_id)
         if command.run_id != self.run_id or self.run_id != self.session.run_id:
             raise ValueError("Session changed")
@@ -350,12 +417,57 @@ class UnityDriveSession:
             raise ValueError("Pinned lane profiles unavailable; keep vehicle stopped")
         graph = service.graph
         if using_lanes:
+            avoid = {e for e, until in vehicle.avoid_edges.items() if until > self.clock()}
             graph = RoadGraph(graph.map_version, graph.nodes,
-                              tuple(e for e in graph.edges if self.lanes.feasible(e, vehicle.ego.half_width_m)), graph.synthetic)
+                              tuple(e for e in graph.edges if self.lanes.feasible(e, vehicle.ego.half_width_m)
+                                    and e.id not in avoid), graph.synthetic)
         edges_by_id = {e.id: e for e in graph.edges}
         costs = CostSnapshot(service.costs.id + "-lanes", graph.map_version,
                              {identifier: service.costs.costs_s[identifier] for identifier in edges_by_id}) if using_lanes else service.costs
         # Start on an actual directed edge, preserving the remaining polyline.
+        candidates = self._route_candidates(vehicle, graph, costs, edges_by_id, goal, origin, using_lanes, service)
+        uturn_back = None
+        if not candidates and using_lanes and vehicle.ego.schema_version >= 4 and \
+                command.driving_profile in {"campus_fast_no_obstacles", "campus_lidar"}:
+            # Turning here first is preferred (checked below). Otherwise drive to a
+            # checked turnaround spot that the plain lane graph cannot express.
+            turned = False
+            if _allow_turn:
+                from campus_sim.physical_turn import prepare_turn
+                turned = prepare_turn(self, vehicle_id, command)
+                if turned:
+                    vehicle.pending_command = None
+                    if not _preview:
+                        self._resume_clock()
+                    return self.describe(vehicle_id)
+            from campus_sim.physical_turn import uturn_spot
+            spots = {}
+
+            def feasible_uturn(edge):
+                if edge.id not in spots:
+                    spots[edge.id] = uturn_spot(self, vehicle.ego, edge)
+                return spots[edge.id] is not None
+            candidates = self._route_candidates(vehicle, graph, costs, edges_by_id, goal, origin, using_lanes,
+                                                service, uturn=feasible_uturn, spots=spots)
+        if not candidates:
+            raise ValueError("No aligned road within 2m, or no directed route; vehicle retained in place")
+        offset, _, points, lane_edges, uturn_back = min(candidates, key=lambda c: (round(c[0], 3), c[1]))
+        vehicle.merge_offset_m = offset if offset > .3 else 0.
+        vehicle.merge_m = math.dist(points[0], points[1]) if offset > .3 and len(points) > 1 else 0.
+        vehicle.merge_point = tuple(points[1]) if vehicle.merge_m else None
+        vehicle.route_unity = [p for i, p in enumerate(points) if i == 0 or math.dist(p, points[i - 1]) > .001]
+        vehicle.pending_command = None
+        if uturn_back is not None:
+            # Stop at the turnaround spot; arrival re-plans (turn + onward route).
+            vehicle.route_unity = truncate_route(vehicle.route_unity, uturn_back)
+            vehicle.pending_command = command
+            if _preview:
+                self._extend_preview(vehicle_id, command, _depth)
+        return self._adopt_route(vehicle_id, vehicle, command, lane_edges, own_home, using_lanes,
+                                 _allow_turn=_allow_turn and uturn_back is None, _preview=_preview)
+
+    def _route_candidates(self, vehicle, graph, costs, edges_by_id, goal, origin, using_lanes, service,
+                          uturn=None, spots=None):
         candidates = []
         for edge in graph.edges:
             if edge.id not in service.costs.costs_s or edge.stairs or not edge.vehicle_allowed:
@@ -370,14 +482,25 @@ class UnityDriveSession:
                                                     shift(b, direction, profile["right_offset_m"]))
                     point = tuple(a[j] + ratio * (b[j] - a[j]) for j in (0, 1))
                 heading = math.atan2(b[0] - a[0], b[1] - a[1])
-                if distance > 2 or math.cos(heading - vehicle.ego.heading_rad) < .5:
+                aligned = math.cos(heading - vehicle.ego.heading_rad)
+                # A well-aligned body anywhere on the authored road (e.g. in the
+                # opposite lane after a recovery manoeuvre) merges diagonally;
+                # it never teleports.
+                reach = max(3.5, profile["authored_road_width_m"] - .5) if using_lanes else 3.5
+                if aligned < .5 or distance > (reach if aligned >= .9 else 2):
                     continue
+                uturn_back = None
                 if using_lanes:
                     following = directed_lane_route(graph, costs, edge, goal, self.lanes, self.coordinates,
                                                     vehicle.ego.wheelbase_m / math.tan(vehicle.ego.max_steering_rad),
-                                                    algorithm=service.route_algorithm)
+                                                    algorithm=service.route_algorithm, uturn=uturn)
                     if following is None:
                         continue
+                    chain = [edge, *following]
+                    turn_index = next((k for k in range(len(chain) - 1) if is_uturn(chain[k], chain[k + 1])), None)
+                    if turn_index is not None:
+                        uturn_back = spots[chain[turn_index].id]
+                        following = chain[1:turn_index + 1]
                     route_length = sum(e.length_m for e in following)
                     continuation = [self.coordinates.to_unity(*p) for e in following for p in e.polyline[1:]]
                 else:
@@ -396,24 +519,45 @@ class UnityDriveSession:
                     parts.extend(([self.coordinates.to_unity(*p) for p in e.polyline], self.lanes.by_edge[e.id]["right_offset_m"])
                                  for e in lane_edges[1:])
                     try:
-                        route_points = [origin, *lane_path(parts, vehicle.ego.wheelbase_m / math.tan(vehicle.ego.max_steering_rad))]
+                        route_points = [origin, *merge_ahead(
+                            lane_path(parts, vehicle.ego.wheelbase_m / math.tan(vehicle.ego.max_steering_rad)), distance)]
                     except ValueError:
                         continue
+                    if uturn_back is not None and (
+                            route_length_of(route_points) < uturn_back + 1.5 or
+                            math.dist(origin, truncate_route(route_points, uturn_back)[-1]) < 1.5):
+                        continue  # Turnaround spot must be measurably ahead (no zero-progress loop).
                 candidates.append((distance, sum(math.dist(x, y) for x, y in zip(remainder, remainder[1:])) + route_length,
-                                   route_points, lane_edges))
-        if not candidates:
-            if _allow_turn:
-                from campus_sim.physical_turn import prepare_turn
-                if prepare_turn(self, vehicle_id, command):
-                    if not _preview:
-                        self._resume_clock()
-                    return self.describe(vehicle_id)
-            raise ValueError("No aligned road within 2m, or no directed route; vehicle retained in place")
-        _, _, points, lane_edges = min(candidates, key=lambda c: (round(c[0], 3), c[1]))
-        vehicle.route_unity = [p for i, p in enumerate(points) if i == 0 or math.dist(p, points[i - 1]) > .001]
+                                   route_points, lane_edges, uturn_back))
+        return candidates
+
+    def _extend_preview(self, vehicle_id, command, depth=0):
+        """Preview only: append the post-turnaround route so estimates stay whole."""
+        from campus_sim.physical_turn import turn_candidates
+        vehicle = self.vehicles[vehicle_id]
+        if depth > 2 or len(vehicle.route_unity) < 2:
+            return
+        prev, end = vehicle.route_unity[-2:]
+        probe = vehicle.ego.model_copy(update=dict(x=end[0], z=end[1], speed_mps=0.,
+                                                   heading_rad=math.atan2(end[0] - prev[0], end[1] - prev[1])))
+        for _, _, _, predicted in turn_candidates(self, probe):
+            onward = replace(vehicle, ego=predicted, last_command_id=None, turn=None, pending_command=None)
+            self.vehicles[vehicle_id] = onward
+            try:
+                self.mission(vehicle_id, command, _allow_turn=False, _preview=True, _depth=depth + 1)
+            except ValueError:
+                continue
+            finally:
+                self.vehicles[vehicle_id] = vehicle
+            vehicle.route_unity = [*vehicle.route_unity, *onward.route_unity]
+            return
+
+    def _adopt_route(self, vehicle_id, vehicle, command, lane_edges, own_home, using_lanes, *, _allow_turn, _preview):
+        service = self.session.service
         vehicle.route_xy = [self.coordinates.from_unity(*p) for p in vehicle.route_unity]
         vehicle.goal_unity = vehicle.route_unity[-1]
         vehicle.lane_ids = [self.lanes.by_edge[e.id]["lane_id"] for e in lane_edges] if using_lanes else []
+        vehicle.lane_edge_ids = [e.id for e in lane_edges]
         vehicle.lane_width_m = min(self.lanes.by_edge[e.id]["lane_width_m"] for e in lane_edges) if using_lanes else None
         vehicle.road_speed_mps = min(e.speed_mps for e in lane_edges)
         vehicle.driving_profile = command.driving_profile
@@ -425,6 +569,8 @@ class UnityDriveSession:
         vehicle.mission_id = uuid4().hex
         vehicle.last_command_id = command.command_id
         vehicle.status, vehicle.reason = "DRIVING", ("A*" if vehicle.route_algorithm == "astar" else "Dijkstra") + " route / Unity Physics"
+        if vehicle.pending_command is not None:
+            vehicle.reason += " / to checked turnaround spot"
         if _allow_turn:
             from campus_sim.physical_turn import prefer_shorter_turn
             prefer_shorter_turn(self, vehicle_id, command)
@@ -432,8 +578,227 @@ class UnityDriveSession:
             self._resume_clock()
         return self.describe(vehicle_id)
 
+    # Holds that legitimately keep a vehicle stationary; the stall watchdog never
+    # re-plans around them (sensor validity, LiDAR risk, pause, configuration).
+    # A persistent LiDAR block is handled separately by re-routing (below).
+    external_holds = ("LiDAR", "Invalid/stale", "Simulation paused", "Obstacle detection disabled",
+                      "Raycast stopping-distance", "Physical model battery")
+    stall_replan_s = 3.  # Re-plan an internal standstill well before 5 s.
+    # A route blocked by LiDAR returns for this long (vehicle stopped) is
+    # temporarily avoided: the vehicle turns around / takes another route. It
+    # never drives through the returns; the turn sweep stays LiDAR-checked.
+    blocked_reroute_s = 3.
+    avoid_s = 90.
+
     def observation(self, vehicle_id, token, ego: EgoObservation):
+        response = self._observe(vehicle_id, token, ego)
         vehicle = self.vehicles[vehicle_id]
+        now = self.clock()
+        if not vehicle.route_unity or vehicle.status == "ARRIVED" or self.session.clock.paused:
+            vehicle.stationary_since = vehicle.creep_since = None
+            vehicle.creep_boost_mps = 0.
+            return response
+        external = any(response["reason"].startswith(h) or h in response["reason"] for h in self.external_holds)
+        stationary = abs(ego.speed_mps) < .05
+        vehicle.stationary_since = (vehicle.stationary_since or now) if stationary and not external else None
+        strategy = None
+        lidar_risk = stationary and response["reason"].startswith("LiDAR TTC/stopping-distance risk")
+        vehicle.lidar_hold_since = (vehicle.lidar_hold_since or now) if lidar_risk and vehicle.turn is None else None
+        vehicle.turn_hold_since = (vehicle.turn_hold_since or now) if lidar_risk and vehicle.turn is not None else None
+        recover = None
+        if vehicle.status == "OFF_ROUTE" and vehicle.recoverable and stationary:
+            recover = "off-route stop"
+        elif vehicle.stationary_since is not None and now - vehicle.stationary_since >= self.stall_replan_s:
+            recover = "standstill %.0f s" % (now - vehicle.stationary_since)
+        elif (vehicle.lidar_hold_since is not None and now - vehicle.lidar_hold_since >= self.blocked_reroute_s
+              and now - vehicle.recover_at_s >= 1.):
+            blocked = self._blocked_edges(vehicle, ego) | self._current_edge(vehicle, ego)
+            fresh = {e for e in blocked if vehicle.avoid_edges.get(e, 0.) <= now}
+            vehicle.avoid_edges.update({identifier: now + self.avoid_s for identifier in blocked})
+            vehicle.turn_min_reverse_m = max(vehicle.turn_min_reverse_m, 3.)
+            # Still blocked after avoiding what was found: back away along the
+            # driven path first, then re-plan (with the avoided edges).
+            strategy = None if fresh else "reverse"
+            recover = "route blocked by LiDAR returns %.0f s" % (now - vehicle.lidar_hold_since)
+        elif (vehicle.turn_hold_since is not None and now - vehicle.turn_hold_since >= self.blocked_reroute_s
+              and now - vehicle.recover_at_s >= 3. and vehicle.turn_min_reverse_m < 12.):
+            # The turn sweep meets a return: back away further before turning.
+            vehicle.turn_min_reverse_m = min(12., vehicle.turn_min_reverse_m + 3.)
+            vehicle.turn = None
+            vehicle.turn_hold_since = None
+            recover = "turn sweep blocked by LiDAR returns" 
+        if recover and now - vehicle.recover_at_s >= 1. and vehicle.active_command is not None:
+            vehicle.recover_at_s = now
+            error = self._recover(vehicle_id, strategy=strategy)
+            vehicle.stationary_since = None if not error else vehicle.stationary_since
+            reason = f"Recovery after {recover}: " + (error or "re-planned from measured pose")
+            vehicle.reason = reason
+            response.update(target_speed_kmh=0., steering_angle_rad=0., emergency_stop=True,
+                            status=vehicle.status, reason=reason)
+            return response
+        if abs(ego.speed_mps) > 1.:
+            vehicle.recoveries = 0
+            vehicle.turn_min_reverse_m = 0.
+        self._creep(vehicle, ego, response, now)
+        return response
+
+    def _current_edge(self, vehicle, ego):
+        """The aligned route lane edge under the vehicle, as a set (may be empty)."""
+        edges = {e.id: e for e in self.session.service.graph.edges}
+        best = None
+        for identifier in vehicle.lane_edge_ids:
+            profile = self.lanes.by_edge.get(identifier) if self.lanes else None
+            if profile is None or identifier not in edges:
+                continue
+            centre = [self.coordinates.to_unity(*p) for p in edges[identifier].polyline]
+            for a, b in zip(centre, centre[1:]):
+                if math.dist(a, b) <= .01:
+                    continue
+                direction = unit(a, b)
+                if math.cos(math.atan2(direction[0], direction[1]) - ego.heading_rad) < .7:
+                    continue
+                distance = projection((ego.x, ego.z), shift(a, direction, profile["right_offset_m"]),
+                                      shift(b, direction, profile["right_offset_m"]))[0]
+                if distance < 2.5 and (best is None or distance < best[0]):
+                    best = (distance, identifier)
+        return {best[1]} if best else set()
+
+    def _record_trail(self, vehicle, ego):
+        """Keep ~60 m of the path actually driven forward (for reversing out)."""
+        point = (ego.x, ego.z, ego.heading_rad)
+        if ego.speed_mps < -.05:
+            while vehicle.trail and math.dist(vehicle.trail[-1][:2], point[:2]) < .3:
+                vehicle.trail.pop()  # Reversing back along the trail consumes it.
+            return
+        if ego.speed_mps > .05 and (not vehicle.trail or math.dist(vehicle.trail[-1][:2], point[:2]) >= .25):
+            vehicle.trail.append(point)
+            del vehicle.trail[:-240]
+
+    def _blocked_edges(self, vehicle, ego):
+        """Route lane edges ahead whose lane carries a current obstacle return."""
+        if ego.lidar is None or not vehicle.lane_edge_ids or self.lanes is None:
+            return set()
+        from campus_sim.physical_lidar import obstacle_hits
+        heading = ego.heading_rad
+        points = [(ego.x + h.lateral_m * math.cos(heading) + h.forward_m * math.sin(heading),
+                   ego.z - h.lateral_m * math.sin(heading) + h.forward_m * math.cos(heading))
+                  for h in obstacle_hits(ego.lidar) if 0 < h.forward_m <= 20 and abs(h.lateral_m) <= 6]
+        edges = {e.id: e for e in self.session.service.graph.edges}
+        blocked = set()
+        for identifier in vehicle.lane_edge_ids:
+            profile = self.lanes.by_edge.get(identifier)
+            if profile is None or identifier not in edges:
+                continue
+            centre = [self.coordinates.to_unity(*p) for p in edges[identifier].polyline]
+            lane = []
+            for a, b in zip(centre, centre[1:]):
+                if math.dist(a, b) > .01:
+                    direction = unit(a, b)
+                    lane.append((shift(a, direction, profile["right_offset_m"]), shift(b, direction, profile["right_offset_m"])))
+            reach = profile["lane_width_m"] / 2 + .5
+            if any(projection(point, a, b)[0] <= reach for point in points for a, b in lane):
+                blocked.add(identifier)
+        return blocked
+
+    def _creep(self, vehicle, ego, response, now):
+        """Integral boost when a commanded low speed cannot start the vehicle.
+
+        Unity's proportional speed loop gives torque proportional to the speed
+        error, so a small target on a grade may never move. Only commanded,
+        non-emergency motion is boosted and the LiDAR speed cap (already applied
+        to the target) bounds nothing less: the boost is limited to 0.6 m/s and
+        decays as soon as the vehicle moves.
+        """
+        target = response["target_speed_kmh"] / 3.6
+        if response["emergency_stop"] or abs(target) < .05:
+            vehicle.creep_since, vehicle.creep_boost_mps = None, 0.
+            return
+        if abs(ego.speed_mps) < .03:
+            vehicle.creep_since = vehicle.creep_since or now
+            if now - vehicle.creep_since > .6:
+                vehicle.creep_boost_mps = min(.6, vehicle.creep_boost_mps + .05)
+        else:
+            vehicle.creep_since = None
+            vehicle.creep_boost_mps = max(0., vehicle.creep_boost_mps - .1)
+        if vehicle.creep_boost_mps:
+            response["target_speed_kmh"] = math.copysign(abs(target) + vehicle.creep_boost_mps, target) * 3.6
+            response["reason"] += " / low-speed start assist"
+
+    def _recover(self, vehicle_id, *, after_turn=False, strategy=None):
+        """Re-plan the active mission from the measured pose (escalation ladder).
+
+        Order: plain re-plan (which itself may start a checked turn) -> realign
+        an off-heading body -> reverse along the driven path. A plain re-plan
+        that would immediately leave the vehicle (target behind it) does not
+        count. A body far off the lane heading, a re-plan loop, or a persistent
+        LiDAR block start further down the ladder. Keeps the dispatcher's
+        mission identity; returns an error string when nothing is possible yet.
+        """
+        from campus_sim.physical_turn import prepare_realign, prepare_reverse_out
+        vehicle = self.vehicles[vehicle_id]
+        command, mission_id = vehicle.active_command, vehicle.mission_id
+        if abs(vehicle.ego.speed_mps) > .2:
+            return "waiting to stop"
+        replanned = command.model_copy(update=dict(command_id=command.command_id[:80] + "~" + uuid4().hex[:8]))
+        if not after_turn:
+            vehicle.recoveries += 1
+        off_heading = not after_turn and vehicle.reason.startswith(
+            ("Route target behind", "Outside lane", "Route progress unavailable"))
+        snapshot = dict(vehicle.__dict__)
+
+        def plain():
+            try:
+                self.mission(vehicle_id, replanned)
+            except ValueError as failure:
+                return str(failure)
+            if vehicle.turn is None and not self._starts_ahead(vehicle):
+                vehicle.__dict__.update(snapshot)  # Would leave the route at once.
+                return "re-plan starts behind the vehicle"
+            return ""
+
+        def realign():
+            return "" if prepare_realign(self, vehicle_id, replanned) else "no realignment within the road strip"
+
+        def reverse():
+            return "" if prepare_reverse_out(self, vehicle_id, replanned) else "no reversible driven path"
+        ladder = [plain, realign, reverse]
+        if after_turn:
+            ladder = [plain, realign]  # A finished manoeuvre is progress, not a failure.
+            vehicle.recoveries = 0
+        elif strategy == "reverse" or vehicle.recoveries > 3:
+            ladder = [reverse, realign, plain]
+        elif off_heading:
+            ladder = [realign, plain, reverse]
+        errors = []
+        for step in ladder:
+            error = step()
+            if not error:
+                vehicle.active_command, vehicle.recoverable, vehicle.stationary_since = replanned, False, None
+                vehicle.mission_id = mission_id  # Same leg for the dispatcher.
+                return ""
+            errors.append(error)
+        return errors[0]
+
+    def _starts_ahead(self, vehicle):
+        """Whether the pure-pursuit target of a fresh route is ahead of the body."""
+        ego, route = vehicle.ego, vehicle.route_unity
+        if len(route) < 2:
+            return True
+        target, walked = route[-1], 0.
+        for a, b in zip(route, route[1:]):
+            segment = math.dist(a, b)
+            if walked + segment >= 2.5 and segment > 0:
+                ratio = (2.5 - walked) / segment
+                target = tuple(a[j] + ratio * (b[j] - a[j]) for j in (0, 1))
+                break
+            walked += segment
+        dx, dz = target[0] - ego.x, target[1] - ego.z
+        return dx * math.sin(ego.heading_rad) + dz * math.cos(ego.heading_rad) >= 0.
+
+    def _observe(self, vehicle_id, token, ego: EgoObservation):
+        vehicle = self.vehicles[vehicle_id]
+        if vehicle.token == token and ego.run_id == self.run_id and ego.tick > vehicle.tick:
+            self._record_trail(vehicle, ego)
         if self.run_id != self.session.run_id or token != vehicle.token or ego.run_id != self.run_id or ego.geometry_hash != self.geometry_hash:
             raise ValueError("Physics owner, run or map mismatch")
         if vehicle.ego is not None and ego.schema_version != vehicle.ego.schema_version:
@@ -452,6 +817,8 @@ class UnityDriveSession:
 
         def stopped(reason, status="YIELDING"):
             vehicle.reason, vehicle.status = reason, status
+            if status == "OFF_ROUTE":
+                vehicle.recoverable = True
             response.update(reason=reason, status=status)
             return response
 
@@ -479,7 +846,15 @@ class UnityDriveSession:
             turn_command = vehicle.turn.update(ego)
             if turn_command['status'] == 'DONE':
                 vehicle.turn = None
+                if abs(ego.speed_mps) < .05 and vehicle.active_command is not None:
+                    # The measured end pose differs from the predicted one; plan
+                    # onward from where the vehicle actually stopped.
+                    error = self._recover(vehicle_id, after_turn=True)
+                    return stopped('Turn complete; ' + ('onward route re-planned' if not error else 'resume onward route'),
+                                   vehicle.status if not error else 'DRIVING')
                 return stopped('Turn complete; resume onward route', 'DRIVING')
+            if turn_command['status'] == 'OFF_ROUTE':
+                vehicle.recoverable = True
             if ego.schema_version >= 5:
                 turn_command["target_speed_kmh"] = math.copysign(min(abs(turn_command["target_speed_kmh"]), lidar_speed_cap * 3.6), turn_command["target_speed_kmh"])
             response.update(turn_command)
@@ -487,6 +862,11 @@ class UnityDriveSession:
             return response
         position = (ego.x, ego.z)
         goal_distance = math.dist(position, vehicle.route_unity[-1])
+        if goal_distance <= .65 and vehicle.pending_command is not None:
+            if abs(ego.speed_mps) >= .05:
+                return stopped("Braking at turnaround spot", "DRIVING")
+            error = self._continue_pending(vehicle_id)
+            return stopped("Turnaround spot reached; " + (error or "starting checked turn"), vehicle.status)
         if goal_distance <= .65:
             return stopped("Reached Stop candidate" if abs(ego.speed_mps) < .05 else "Braking at goal",
                            "ARRIVED" if abs(ego.speed_mps) < .05 else "DRIVING")
@@ -509,9 +889,22 @@ class UnityDriveSession:
         vehicle.lane_error_m = cross_track
         response.update(lane_error_m=cross_track, lane_profile_hash=self.lanes.hash if vehicle.lane_ids else None)
         allowed_error = vehicle.lane_width_m / 2 - ego.half_width_m - .2 if vehicle.lane_width_m is not None else 3
+        merging = (vehicle.progress_m < vehicle.merge_m and vehicle.merge_point is not None and
+                   len(vehicle.route_unity) > 1 and tuple(vehicle.route_unity[1]) == vehicle.merge_point)
+        if merging:
+            # The opening diagonal joins the lane from a measured lateral offset.
+            allowed_error = max(allowed_error, vehicle.merge_offset_m + .5)
         if cross_track > allowed_error:
             return stopped("Outside lane/vehicle-width corridor; no teleport/recovery", "OFF_ROUTE")
         vehicle.progress_m = max(vehicle.progress_m, progress)
+        if length - vehicle.progress_m <= .6 and goal_distance <= 1.5:
+            # End of the route reached along the path (lateral offset only).
+            if abs(ego.speed_mps) >= .05:
+                return stopped("Braking at goal", "DRIVING")
+            if vehicle.pending_command is not None:
+                error = self._continue_pending(vehicle_id)
+                return stopped("Turnaround spot reached; " + (error or "starting checked turn"), vehicle.status)
+            return stopped("Reached Stop candidate", "ARRIVED")
         fast_simulation = vehicle.driving_profile in {"campus_fast_no_obstacles", "campus_lidar"}
         lateral_limit = self.fast_lateral_acceleration_mps2 if fast_simulation else self.lateral_acceleration_mps2
         cruise = vehicle.cruise_speed_mps if ego.schema_version >= 2 else self.legacy_speed_mps
@@ -591,6 +984,23 @@ class UnityDriveSession:
         response.update(target_speed_kmh=speed * 3.6, steering_angle_rad=steering, emergency_stop=False,
                         status=vehicle.status, reason=vehicle.reason)
         return response
+
+    def _continue_pending(self, vehicle_id):
+        """Re-plan the same mission from the measured pose, keeping its identity.
+
+        Returns an error string when no plan exists yet (retried next frame).
+        """
+        vehicle = self.vehicles[vehicle_id]
+        command, mission_id = vehicle.pending_command, vehicle.mission_id
+        vehicle.pending_command = None
+        replanned = command.model_copy(update=dict(command_id=command.command_id[:80] + "+" + uuid4().hex[:8]))
+        try:
+            self.mission(vehicle_id, replanned)
+        except ValueError as error:
+            vehicle.pending_command = command
+            return str(error)
+        vehicle.mission_id = mission_id  # Same leg for the dispatcher; never a new trip.
+        return ""
 
     def describe(self, vehicle_id):
         v = self.vehicles[vehicle_id]

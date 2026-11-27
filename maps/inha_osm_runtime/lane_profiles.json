@@ -4,7 +4,8 @@
   "sources": {
     "Assets/InhaCampus/Source/campus.json": "a7d6b6b4049291b38e3325e1295667708d587b9f611c85beab8f7ca76e03241a",
     "Assets/CampusSim/Data/road_connections_scoped.json": "1ac3a77fa2bbe3763e23490b86e6944721c89dccd8e32150bb48b939c32aecb0",
-    "Assets/CampusSim/Data/road_connections_restored.json": "b9b835ddf129cb04592e0d5c3eb6ed842857dd8aaf7ceac48ec0068038504330"
+    "Assets/CampusSim/Data/road_connections_restored.json": "b9b835ddf129cb04592e0d5c3eb6ed842857dd8aaf7ceac48ec0068038504330",
+    "Assets/CampusSim/Data/road_extensions.json": "fa91653ac7733a1774521c4c3b4428f996b08d6e2bdd49c8d07bfece05fc0616"
   },
   "traffic_side": "right",
   "operationally_verified": false,
@@ -21,6 +22,20 @@
       "right_offset_m": 1.75,
       "mode": "right_hand_two_way",
       "width_source": "Assets/InhaCampus/Source/campus.json",
+      "verification": "synthetic_authored_width_not_surveyed"
+    },
+    {
+      "edge": [
+        "clip:expanded:1390060991:3:0.579325503739",
+        "osm:12866720417",
+        "1390060991:3:0:0:f"
+      ],
+      "lane_id": "clip:expanded:1390060991:3:0.579325503739|osm:12866720417|1390060991:3:0:0:f|right",
+      "authored_road_width_m": 6,
+      "lane_width_m": 3.0,
+      "right_offset_m": 1.5,
+      "mode": "right_hand_two_way",
+      "width_source": "Assets/CampusSim/Data/road_extensions.json",
       "verification": "synthetic_authored_width_not_surveyed"
     },
     {
@@ -1309,6 +1324,20 @@
       "right_offset_m": 2.5,
       "mode": "right_hand_two_way",
       "width_source": "Assets/CampusSim/Data/road_connections_restored.json",
+      "verification": "synthetic_authored_width_not_surveyed"
+    },
+    {
+      "edge": [
+        "osm:12866720417",
+        "clip:expanded:1390060991:3:0.579325503739",
+        "1390060991:3:0:0:r"
+      ],
+      "lane_id": "osm:12866720417|clip:expanded:1390060991:3:0.579325503739|1390060991:3:0:0:r|right",
+      "authored_road_width_m": 6,
+      "lane_width_m": 3.0,
+      "right_offset_m": 1.5,
+      "mode": "right_hand_two_way",
+      "width_source": "Assets/CampusSim/Data/road_extensions.json",
       "verification": "synthetic_authored_width_not_surveyed"
     },
     {
@@ -5638,5 +5667,5 @@
       "verification": "synthetic_authored_width_not_surveyed"
     }
   ],
-  "profile_hash": "803b6f7edf376d61f351e2c612fe1274dd69af627410c9f554a867318063cbd2"
+  "profile_hash": "02af8f6893f7d1cf21f57ff10db534fe0bddc8324d135058c63b0c3e93a00f48"
 }

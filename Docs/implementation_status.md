@@ -2,6 +2,8 @@
 
 프로젝트 VERSION: 0.6.0.0 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
 
+2026-11-27 · 0.6.3.0 주행 영구 정지 제거(IMPLEMENTED, 운동학 대역 VERIFIED / Unity 미검증): 방향 차로 그래프에 검증된 3점 회전 U턴 전이를 추가해 404개 중 403개 차로를 하나로 연결했고(이전 240개), 기숙사1 도로 폭을 `road_extensions.json` 보조 원본으로 채워 `lane_profiles.json`을 재생성했다. 짧은 교차로 구간 연결 곡선 판정을 탐색·실행 간 일관화했다. `OFF_ROUTE`·회전 추종 실패·3 s 내부 정지는 현재 자세에서 재계획→N점 재정렬→주행 궤적 후진 순으로 자동 복구하고, 저속 출발 보조·측방 도착 판정을 추가했다. LiDAR 위험이 3 s 지속되면 막힌 차로를 90 s 회피해 우회한다(통과하지 않음). 운동학 대역 405구간(이상/중간/강한 교란) 5 s 이상 정지 0회(최대 2.5 s), 정적 장애물 15건 중 14건 우회 도착·1건 유일 도로 차단 대기. pytest 520 통과, 기존 실패 2건 동일. Unity Play Mode 실주행은 미실행. 상세는 `Docs/ADR/0015-drive-stall-recovery.md`.
+
 2026-11-17 · 0.6.0.0 main 병합(IMPLEMENTED, Unity 미검증): 0.5.15.0 병합 브랜치(모바일 배정 차량 자동 포커스 + PC 기본/전체 보기)를 main에 병합하고 사용자 요청으로 프로젝트 버전을 0.6.0.0으로 올렸다. 통신 schema·map_version은 그대로다. Unity 재컴파일·PlayMode·화면 확인은 실행하지 않았다.
 
 2026-11-17 · 0.5.15.0 mobile-client·pc-client-multi-camera-view 병합(IMPLEMENTED, Unity 미검증): 0.5.13.0 모바일 배정 차량 자동 포커스(`TrackMapPoint`, 모바일 "전체" 버튼 제거)와 0.5.14.0 PC 기본/전체 보기를 한 브랜치에 모았다. `PcOperatorControls.LateUpdate`는 차량 추적·지점 추적·전체 보기 칸 갱신을 모두 수행한다. Unity 재컴파일·PlayMode·화면 확인은 병합 후 실행하지 않았다.

@@ -131,6 +131,7 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now):
         world = (ego.x + x*cos(ego.heading_rad) + y*sin(ego.heading_rad),
                  ego.z - x*sin(ego.heading_rad) + y*cos(ego.heading_rad))
         turn_risk = False
+        swept = None
         if vehicle.turn is not None:
             swept = turn_sweep_blocked(vehicle.turn, ego, world, kind_margin)
             turn_risk = (hypot(x, y) <= max(body_front, body_rear) + stopping + kind_margin) if swept is None else swept
@@ -140,6 +141,11 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now):
         # A straight constant-relative-velocity TTC is an advisory lower-level check.
         # Dynamic motion is unknown; the expanded envelope never claims prediction.
         ttc = crossing_ttc((x, y), (0., -ego.speed_mps), max(body_front, body_rear) + kind_margin)             if not follows_route or not in_forward_sweep else float("inf")
+        if swept is not None:
+            # A planned turn arc is checked by its whole swept body (every
+            # direction, with margin); the isotropic keep-out would forbid
+            # backing away from a return just ahead of the bumper.
+            ttc = float("inf")
         if near_body or turn_risk or ((in_forward_sweep or in_reverse_sweep) and (distance <= stopping or ttc <= 2.)):
             risk = True
             break
