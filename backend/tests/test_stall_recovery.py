@@ -223,3 +223,76 @@ def test_route_end_reached_with_lateral_offset_arrives_instead_of_waiting():
     clock.t += .1
     response = session.physical.observation("V01", token, ss.observation(session, parked, 2))
     assert response["status"] == "ARRIVED"
+
+
+def lane_pose(session, edge, along_m, lateral_extra_m=0.):
+    physical = session.physical
+    points = [physical.coordinates.to_unity(*q) for q in edge.polyline]
+    a, b = points[0], points[1]
+    length = math.dist(a, b)
+    d = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+    lateral = physical.lanes.by_edge[edge.id]["right_offset_m"] + lateral_extra_m
+    centre = (a[0] + d[0] * along_m, a[1] + d[1] * along_m)
+    return ss.KinematicVehicle(centre[0] + d[1] * lateral, centre[1] - d[0] * lateral, math.atan2(d[0], d[1]))
+
+
+def assert_fleet_done(result, assignments):
+    for vehicle_id, outcome in result.items():
+        assert len(outcome["arrived"]) == len(assignments[vehicle_id]), (vehicle_id, outcome)
+
+
+def test_vehicles_stopped_alongside_each_other_resolve_by_one_giving_way():
+    # Screenshot case: two vehicles side by side, each stopped for the other's
+    # LiDAR returns. One backs off and waits; both then reach their stops.
+    session = DemoSession()
+    edge = next(e for e in sorted(session.service.graph.edges, key=lambda e: -e.length_m)
+                if e.id in session.physical.lanes.by_edge and len(e.polyline) == 2
+                and session.physical.lanes.by_edge[e.id]["mode"] == "right_hand_two_way")
+    poses = {"V03": lane_pose(session, edge, 20.), "V02": lane_pose(session, edge, 20., -1.)}
+    assignments = {"V03": ["library_road_candidate"], "V02": ["main_building_road_candidate"]}
+    assert_fleet_done(ss.fleet_tour(assignments, start_poses=poses, max_s=600.), assignments)
+
+
+def test_vehicle_arriving_behind_a_turning_vehicle_at_a_dead_end_gives_way():
+    poses = {"V01": ss.KinematicVehicle(565.05, -306.24, 0.0), "V03": ss.KinematicVehicle(565.05, -330.0, 0.0)}
+    assignments = {"V01": ["main_gate_road_candidate"], "V03": ["dorm_2_road_candidate"]}
+    result = ss.fleet_tour(assignments, start_poses=poses, max_s=600.)
+    assert_fleet_done(result, assignments)
+    assert result["V01"]["longest_stop_s"] < STALL_LIMIT_S  # The turning vehicle had right of way.
+
+
+def test_backing_away_from_a_return_alongside_is_allowed_but_approaching_is_not():
+    from types import SimpleNamespace
+    from campus_sim.physical_lidar import turn_sweep_blocked
+    from campus_sim.turnaround import TurnSample
+    ego = SimpleNamespace(half_width_m=.46, half_length_m=1.55)
+    back = [TurnSample(0., -k * .05, 0., -1, 0.) for k in range(60)]
+    turn = SimpleNamespace(controller=SimpleNamespace(arcs=[back], arc_index=0, sample_index=0), center=(0., 0.), heading=0.)
+    beside = (.46 + .1, 0.)  # 0.1 m beside the body: inside the 0.8 m class margin.
+    assert not turn_sweep_blocked(turn, ego, beside, .8)
+    behind = (0., -1.55 - 1.)  # In the reverse path.
+    assert turn_sweep_blocked(turn, ego, behind, .8)
+
+
+PARKED_V01 = ss.KinematicVehicle(-41.7, -320.0, -2.52)  # V01 parked at its main-gate home.
+
+
+def behind_parked_v01():
+    h = -2.52
+    return ss.KinematicVehicle(-39.06 - 6 * math.sin(h), -316.45 - 6 * math.cos(h), h)
+
+
+def test_vehicle_passes_a_parked_fleet_vehicle_through_the_oncoming_lane():
+    poses = {"V01": ss.KinematicVehicle(PARKED_V01.x, PARKED_V01.z, PARKED_V01.heading), "V02": behind_parked_v01()}
+    assignments = {"V01": [], "V02": ["inha_station_road_candidate"]}  # Only road west passes V01.
+    result = ss.fleet_tour(assignments, start_poses=poses, max_s=400.)
+    assert_fleet_done(result, assignments)
+    assert result["V02"]["longest_stop_s"] < STALL_LIMIT_S
+
+
+def test_stop_occupied_by_a_parked_fleet_vehicle_is_served_from_behind():
+    poses = {"V01": ss.KinematicVehicle(PARKED_V01.x, PARKED_V01.z, PARKED_V01.heading), "V02": behind_parked_v01()}
+    assignments = {"V01": [], "V02": ["main_gate_road_candidate"]}
+    result = ss.fleet_tour(assignments, start_poses=poses, max_s=120.)
+    assert_fleet_done(result, assignments)
+    assert result["V02"]["longest_stop_s"] < STALL_LIMIT_S

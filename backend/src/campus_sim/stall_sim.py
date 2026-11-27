@@ -82,11 +82,25 @@ class KinematicVehicle:
 
 NOISE = dict(rng=None, position_m=0., heading_rad=0.)
 OBSTACLES = []  # Static world points returned by the stand-in LiDAR (no occlusion).
+BODIES = []  # Other simulated vehicles; their body outlines are LiDAR returns.
+
+
+def outline(vehicle, step=.2):
+    """Body rectangle perimeter (root-centred, half extents) in world X/Z."""
+    points = []
+    c, s = math.cos(vehicle.heading), math.sin(vehicle.heading)
+    for lateral, forward in ([(-HALF_WIDTH_M + k * step, HALF_LENGTH_M) for k in range(int(2 * HALF_WIDTH_M / step) + 1)] +
+                             [(-HALF_WIDTH_M + k * step, -HALF_LENGTH_M) for k in range(int(2 * HALF_WIDTH_M / step) + 1)] +
+                             [(HALF_WIDTH_M, -HALF_LENGTH_M + k * step) for k in range(int(2 * HALF_LENGTH_M / step) + 1)] +
+                             [(-HALF_WIDTH_M, -HALF_LENGTH_M + k * step) for k in range(int(2 * HALF_LENGTH_M / step) + 1)]):
+        points.append((vehicle.x + lateral * c + forward * s, vehicle.z - lateral * s + forward * c))
+    return points
 
 
 def lidar_hits(vehicle, max_range=15.):
     hits = []
-    for x, z in OBSTACLES:
+    others = [point for body in BODIES if body is not vehicle for point in outline(body)]
+    for x, z in [*OBSTACLES, *others]:
         dx, dz = x - vehicle.x, z - vehicle.z
         if math.hypot(dx, dz) > max_range:
             continue
@@ -220,6 +234,84 @@ def tour(vehicle_id, stops, *, stall_limit_s=5., verbose=False, continue_after_f
             live.route_unity, live.route_xy, live.turn, live.status = [], [], None, "PARKED"
             vehicle.speed = 0.
     return results
+
+
+def fleet_tour(assignments, *, stall_limit_s=5., max_s=1800., disturbance=None, verbose=False, start_poses=None):
+    """Drive several vehicles at once; each LiDAR sees the other bodies.
+
+    assignments: {vehicle_id: [stop_id, ...]}. Returns per-vehicle results with
+    the longest standstill while a leg is active (ARRIVED dwell excluded).
+    """
+    from campus_sim.web_demo import DemoSession
+    clock = Clock()
+    session = DemoSession()
+    physical = session.physical
+    physical.clock = clock
+    tokens, cars, queues, mission_ids = {}, {}, {}, {}
+    for vehicle_id, stops in assignments.items():
+        tokens[vehicle_id] = physical.connect(vehicle_id)
+        cars[vehicle_id] = (start_poses or {}).get(vehicle_id) or home_pose(session, vehicle_id)
+        for name, value in (disturbance or {}).items():
+            setattr(cars[vehicle_id], name, value)
+        queues[vehicle_id] = list(stops)
+        mission_ids[vehicle_id] = None
+    BODIES[:] = list(cars.values())
+    tick = 1
+    for vehicle_id in cars:
+        physical.observation(vehicle_id, tokens[vehicle_id], observation(session, cars[vehicle_id], tick))
+    stopped_since = {v: None for v in cars}
+    longest = {v: (0., None) for v in cars}
+    arrived = {v: [] for v in cars}
+    try:
+        while clock.t < max_s and any(queues.values()):
+            tick += 1
+            clock.t += DT_S
+            responses = {}
+            for vehicle_id, car in cars.items():
+                live = physical.vehicles[vehicle_id]
+                if queues[vehicle_id] and (mission_ids[vehicle_id] is None or live.mission_id != mission_ids[vehicle_id]):
+                    stop = queues[vehicle_id][0]
+                    try:
+                        physical.mission(vehicle_id, AutoMission(
+                            run_id=session.run_id, command_id=f"{vehicle_id}-{stop}-{tick}", stop_id=stop,
+                            driving_profile="campus_lidar", cruise_speed_kmh=18))
+                        mission_ids[vehicle_id] = live.mission_id
+                    except ValueError:
+                        pass
+                response = physical.observation(vehicle_id, tokens[vehicle_id], observation(session, car, tick))
+                responses[vehicle_id] = response
+                if (response["status"] == "ARRIVED" and queues[vehicle_id] and mission_ids[vehicle_id] is not None
+                        and live.mission_id == mission_ids[vehicle_id]):
+                    arrived[vehicle_id].append((queues[vehicle_id].pop(0), round(clock.t, 1)))
+                    mission_ids[vehicle_id] = None
+                    stopped_since[vehicle_id] = None
+                    if verbose:
+                        print(vehicle_id, "arrived", arrived[vehicle_id][-1], flush=True)
+            for vehicle_id, car in cars.items():
+                car.step(responses[vehicle_id])
+                if not queues[vehicle_id]:
+                    stopped_since[vehicle_id] = None
+                    continue
+                if abs(car.speed) < .05:
+                    stopped_since[vehicle_id] = stopped_since[vehicle_id] or clock.t
+                    duration = clock.t - stopped_since[vehicle_id]
+                    if duration > longest[vehicle_id][0]:
+                        longest[vehicle_id] = (duration, dict(reason=responses[vehicle_id]["reason"][:120],
+                                                              status=responses[vehicle_id]["status"],
+                                                              x=round(car.x, 2), z=round(car.z, 2), h=round(car.heading, 2),
+                                                              t=round(clock.t, 1), others={
+                                                                  o: (round(c.x, 1), round(c.z, 1), round(c.heading, 2),
+                                                                      responses[o]["status"], responses[o]["reason"][:50],
+                                                                      len(queues[o]))
+                                                                  for o, c in cars.items() if o != vehicle_id}))
+                    if duration > 60:
+                        queues[vehicle_id] = []  # Give up on a vehicle that is permanently stuck.
+                else:
+                    stopped_since[vehicle_id] = None
+    finally:
+        BODIES[:] = []
+    return {v: dict(arrived=arrived[v], remaining=queues[v], longest_stop_s=round(longest[v][0], 1),
+                    worst=longest[v][1]) for v in cars}
 
 
 def main(argv=None):

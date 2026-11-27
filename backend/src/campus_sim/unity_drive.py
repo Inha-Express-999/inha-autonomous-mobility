@@ -273,6 +273,12 @@ class PhysicalVehicle:
     turn_min_reverse_m: float = 0.  # Back away this far before turning (obstacle ahead).
     turn_hold_since: float | None = None
     trail: list = field(default_factory=list)  # Recent driven (x, z, heading), oldest first.
+    standoff_since: float | None = None  # Stopped by LiDAR risk (driving or manoeuvring).
+    yield_to: str | None = None  # Fleet vehicle this one gives way to.
+    yield_until: float = 0.
+    yield_backoffs: int = 0
+    passing: str | None = None  # Parked fleet vehicle currently being passed.
+    pass_target: str | None = None  # Backed off to pass this parked vehicle next.
 
 
 def route_length_of(points):
@@ -299,6 +305,45 @@ def merge_ahead(lane_points, offset_m):
             return [tuple(a[j] + ratio * (b[j] - a[j]) for j in (0, 1)), *lane_points[index + 1:]]
         walked += step
     return lane_points
+
+
+def offset_window(points, start_m, end_m, offset_m, ramp_m):
+    """Shift a polyline sideways (+right) between two route distances.
+
+    The route is resampled every metre inside the window and the offset
+    ramps in/out with a smoothstep over ``ramp_m`` (no lateral jump).
+    """
+    def at(s):
+        walked = 0.
+        for a, b in zip(points, points[1:]):
+            segment = math.dist(a, b)
+            if walked + segment >= s and segment > 0:
+                r = (s - walked) / segment
+                return (a[0] + r * (b[0] - a[0]), a[1] + r * (b[1] - a[1])), ((b[0] - a[0]) / segment, (b[1] - a[1]) / segment)
+            walked += segment
+        a, b = points[-2], points[-1]
+        segment = max(math.dist(a, b), 1e-9)
+        return b, ((b[0] - a[0]) / segment, (b[1] - a[1]) / segment)
+
+    def weight(s):
+        u = min(1., max(0., (s - (start_m - ramp_m)) / ramp_m)) if s < start_m else (
+            min(1., max(0., ((end_m + ramp_m) - s) / ramp_m)) if s > end_m else 1.)
+        return u * u * (3 - 2 * u)
+    lo, hi = max(0., start_m - ramp_m), end_m + ramp_m
+    cumulative = [0.]
+    for a, b in zip(points, points[1:]):
+        cumulative.append(cumulative[-1] + math.dist(a, b))
+    before = [q for q, s in zip(points, cumulative) if s < lo]
+    after = [q for q, s in zip(points, cumulative) if s > hi]
+    window = []
+    s = lo
+    while s <= hi:
+        point, direction = at(s)
+        w = weight(s) * offset_m
+        window.append((point[0] + direction[1] * w, point[1] - direction[0] * w))
+        s += 1.
+    result = [*before, *window, *after]
+    return [q for i, q in enumerate(result) if i == 0 or math.dist(q, result[i - 1]) > .01]
 
 
 def truncate_route(points, back_m):
@@ -558,6 +603,7 @@ class UnityDriveSession:
         vehicle.goal_unity = vehicle.route_unity[-1]
         vehicle.lane_ids = [self.lanes.by_edge[e.id]["lane_id"] for e in lane_edges] if using_lanes else []
         vehicle.lane_edge_ids = [e.id for e in lane_edges]
+        vehicle.passing = None
         vehicle.lane_width_m = min(self.lanes.by_edge[e.id]["lane_width_m"] for e in lane_edges) if using_lanes else None
         vehicle.road_speed_mps = min(e.speed_mps for e in lane_edges)
         vehicle.driving_profile = command.driving_profile
@@ -589,6 +635,17 @@ class UnityDriveSession:
     # never drives through the returns; the turn sweep stays LiDAR-checked.
     blocked_reroute_s = 3.
     avoid_s = 90.
+    # Fleet standoff arbitration (Reservation-style, AGENTS §10): when two fleet
+    # vehicles stop for each other's LiDAR returns, one gives way by backing off
+    # along its driven path and holding until the other has passed. Fleet
+    # positions are the vehicles' own reported localization and only choose who
+    # yields; motion is still authorised by each vehicle's own LiDAR alone.
+    standoff_s = 1.5
+    standoff_radius_m = 10.
+    yield_release_m = 14.
+    yield_backoff_m = 6.
+    yield_timeout_s = 45.
+    yield_max_backoffs = 8
 
     def observation(self, vehicle_id, token, ego: EgoObservation):
         response = self._observe(vehicle_id, token, ego)
@@ -605,8 +662,34 @@ class UnityDriveSession:
         lidar_risk = stationary and response["reason"].startswith("LiDAR TTC/stopping-distance risk")
         vehicle.lidar_hold_since = (vehicle.lidar_hold_since or now) if lidar_risk and vehicle.turn is None else None
         vehicle.turn_hold_since = (vehicle.turn_hold_since or now) if lidar_risk and vehicle.turn is not None else None
+        vehicle.standoff_since = (vehicle.standoff_since or now) if lidar_risk else None
         recover = None
-        if vehicle.status == "OFF_ROUTE" and vehicle.recoverable and stationary:
+        arbitration = self._arbitrate(vehicle_id, vehicle, ego, response, now)
+        if arbitration in {"hold", "backing"}:
+            return response
+        if self._pass_parked(vehicle_id, vehicle, ego, now, response["reason"].startswith("LiDAR")):
+            response.update(target_speed_kmh=0., steering_angle_rad=0., emergency_stop=True,
+                            status=vehicle.status, reason=vehicle.reason)
+            return response
+        occupant = self._stop_occupant(vehicle_id, vehicle, ego, now)
+        if occupant:
+            # The Stop is taken by a parked fleet vehicle: serve it from the
+            # waiting position just behind instead of waiting forever.
+            reason = f"Stop occupied by {occupant}; arrived at the waiting position behind it"
+            vehicle.reason, vehicle.status = reason, "ARRIVED"
+            vehicle.stationary_since = vehicle.lidar_hold_since = None
+            response.update(target_speed_kmh=0., steering_angle_rad=0., emergency_stop=True,
+                            status="ARRIVED", reason=reason)
+            return response
+        if arbitration == "released":
+            recover = "giving way"
+        # A vehicle another one is giving way to waits instead of detouring.
+        being_yielded = any(other.yield_to == vehicle_id for other in self.vehicles.values())
+        if being_yielded:
+            vehicle.lidar_hold_since = vehicle.turn_hold_since = None
+        if recover:
+            pass
+        elif vehicle.status == "OFF_ROUTE" and vehicle.recoverable and stationary:
             recover = "off-route stop"
         elif vehicle.stationary_since is not None and now - vehicle.stationary_since >= self.stall_replan_s:
             recover = "standstill %.0f s" % (now - vehicle.stationary_since)
@@ -699,6 +782,181 @@ class UnityDriveSession:
             if any(projection(point, a, b)[0] <= reach for point in points for a, b in lane):
                 blocked.add(identifier)
         return blocked
+
+    occupied_stop_reach_m = 15.
+    pass_before_m, pass_after_m, pass_ramp_m = 9., 7., 7.
+
+    def _pass_parked(self, vehicle_id, vehicle, ego, now, lidar_limited=False):
+        """Shift the route into the oncoming lane around a parked fleet vehicle.
+
+        Only for a fleet vehicle that reports itself parked in this vehicle's
+        lane on a two-lane road. The shifted route stays inside the authored
+        road; the LiDAR route-corridor check then watches the oncoming lane, so
+        oncoming traffic still stops the pass.
+        """
+        if ((not lidar_limited and vehicle.pass_target is None) or
+                vehicle.turn is not None or vehicle.passing is not None or not vehicle.lane_ids or
+                len(vehicle.route_unity) < 2 or self.lanes is None):
+            return False
+        offsets = [self.lanes.by_edge[e]["right_offset_m"] for e in vehicle.lane_edge_ids if e in self.lanes.by_edge]
+        if not offsets or min(offsets) <= 0:
+            return False
+        shift_m = 2 * min(offsets)
+        route, heading = vehicle.route_unity, ego.heading_rad
+        for other_id, other, _ in self._fleet_peers(vehicle_id, ego, 25.):
+            if abs(other.ego.speed_mps) >= .05 or not (other.status in {"ARRIVED", "PARKED"} or not other.route_unity):
+                continue
+            if vehicle.pass_target is not None and other_id != vehicle.pass_target:
+                continue
+            dx, dz = other.ego.x - ego.x, other.ego.z - ego.z
+            if dx * math.sin(heading) + dz * math.cos(heading) <= 0:
+                continue  # Not ahead.
+            walked, best = 0., None
+            for a, b in zip(route, route[1:]):
+                distance, ratio, _ = projection((other.ego.x, other.ego.z), a, b)
+                if best is None or distance < best[0]:
+                    best = (distance, walked + ratio * math.dist(a, b))
+                walked += math.dist(a, b)
+            if best is None or best[0] > 1.2 or best[1] < vehicle.progress_m:
+                continue  # Not parked in this vehicle's lane ahead.
+            end = best[1] + self.pass_after_m
+            if end + 2 >= walked:
+                return False  # Its Stop is right there; the occupied-Stop rule applies.
+            room = best[1] - vehicle.progress_m
+            if room < self.pass_ramp_m + 4.:
+                if abs(ego.speed_mps) >= .1:
+                    return False  # Brake first (LiDAR); back off only from standstill.
+                # Too close to swing out inside the LiDAR keep-out: back off first;
+                # the pass is planned again from the new pose.
+                from campus_sim.physical_turn import prepare_reverse_out
+                if vehicle.active_command is None or not prepare_reverse_out(
+                        self, vehicle_id, vehicle.active_command, yield_m=self.pass_ramp_m + 5. - room):
+                    return False
+                vehicle.lidar_hold_since = None
+                vehicle.pass_target = other_id
+                vehicle.reason = f"Backing off to pass parked {other_id}"
+                vehicle.status = "MANEUVER"
+                return True
+            # The ramp starts at the vehicle: no lateral jump under the body.
+            start = max(vehicle.progress_m + self.pass_ramp_m, best[1] - self.pass_before_m)
+            vehicle.route_unity = offset_window(route, start, end, -shift_m, self.pass_ramp_m)
+            vehicle.route_xy = [self.coordinates.from_unity(*q) for q in vehicle.route_unity]
+            vehicle.lane_width_m = (vehicle.lane_width_m or 0.) + shift_m
+            vehicle.passing, vehicle.pass_target = other_id, None
+            vehicle.lidar_hold_since = None
+            vehicle.reason = f"Passing parked {other_id} through the oncoming lane (LiDAR-checked)"
+            return True
+        return False
+
+    def _stop_occupant(self, vehicle_id, vehicle, ego, now):
+        """A parked fleet vehicle on this vehicle's goal while LiDAR holds it short."""
+        if (vehicle.lidar_hold_since is None or now - vehicle.lidar_hold_since < self.standoff_s or
+                vehicle.pending_command is not None or vehicle.turn is not None or len(vehicle.route_unity) < 2):
+            return None
+        remaining = route_length_of(vehicle.route_unity) - vehicle.progress_m
+        if remaining > self.occupied_stop_reach_m:
+            return None
+        goal = vehicle.route_unity[-1]
+        for other_id, other, _ in self._fleet_peers(vehicle_id, ego, self.occupied_stop_reach_m + 5):
+            if (math.dist((other.ego.x, other.ego.z), goal) <= 6. and abs(other.ego.speed_mps) < .05 and
+                    (other.status in {"ARRIVED", "PARKED"} or not other.route_unity)):
+                return other_id
+        return None
+
+    def _fleet_peers(self, vehicle_id, ego, radius):
+        now = self.clock()
+        for other_id, other in self.vehicles.items():
+            if (other_id == vehicle_id or not other.connected or other.ego is None or
+                    now - other.received_s > self.stale_s):
+                continue
+            distance = math.dist((ego.x, ego.z), (other.ego.x, other.ego.z))
+            if distance <= radius:
+                yield other_id, other, distance
+
+    def _priority(self, vehicle_id):
+        """Deterministic right of way: manoeuvring, then carrying a passenger, then ID."""
+        vehicle = self.vehicles[vehicle_id]
+        dispatcher = getattr(self.session, "physical_dispatch", None)
+        phase = next((job.phase for job in dispatcher.jobs.values()
+                      if job.vehicle_id == vehicle_id and not job.returned), "") if dispatcher else ""
+        carrying = phase in {"TO_DROPOFF", "DROPOFF_SERVICE"}
+        return (vehicle.turn is not None and vehicle.yield_to is None, carrying)
+
+    def _winner(self, a, b, now):
+        pair = tuple(sorted((a, b)))
+        sticky = self.__dict__.setdefault("_right_of_way", {}).get(pair)
+        if sticky and sticky[1] > now:
+            return sticky[0]
+        pa, pb = self._priority(a), self._priority(b)
+        winner = a if (pa > pb or (pa == pb and a < b)) else b
+        self._right_of_way[pair] = (winner, now + self.yield_timeout_s)
+        return winner
+
+    def _arbitrate(self, vehicle_id, vehicle, ego, response, now):
+        """Resolve two fleet vehicles stopped for each other (see class notes)."""
+        def hold(reason):
+            vehicle.reason, vehicle.status = reason, "YIELDING"
+            response.update(target_speed_kmh=0., steering_angle_rad=0., emergency_stop=True,
+                            status="YIELDING", reason=reason)
+            vehicle.stationary_since = None
+            return "hold"
+
+        def back_off(peer_id):
+            from campus_sim.physical_turn import prepare_reverse_out
+            vehicle.turn = None
+            if vehicle.active_command is None or not prepare_reverse_out(
+                    self, vehicle_id, vehicle.active_command, yield_m=self.yield_backoff_m):
+                return False
+            vehicle.yield_backoffs += 1
+            vehicle.reason = f"Giving way to {peer_id}: backing off along the driven path"
+            response.update(target_speed_kmh=0., steering_angle_rad=0., emergency_stop=True,
+                            status="MANEUVER", reason=vehicle.reason)
+            return True
+
+        if vehicle.yield_to is not None:
+            peer_id = vehicle.yield_to
+            peer = self.vehicles.get(peer_id)
+            fresh = peer is not None and peer.connected and peer.ego is not None and now - peer.received_s <= self.stale_s
+            distance = math.dist((ego.x, ego.z), (peer.ego.x, peer.ego.z)) if fresh else math.inf
+            driving_away = (fresh and peer.status == "DRIVING" and peer.ego.speed_mps > 1. and
+                            distance > self.standoff_radius_m * .8)
+            if distance > self.yield_release_m or now > vehicle.yield_until or driving_away or (
+                    fresh and peer.status in {"ARRIVED", "PARKED"} and abs(peer.ego.speed_mps) < .05):
+                vehicle.yield_to = None
+                vehicle.yield_backoffs = 0
+                vehicle.turn = None
+                return "released"
+            if vehicle.turn is not None:
+                if vehicle.turn_hold_since is not None and now - vehicle.turn_hold_since >= self.blocked_reroute_s:
+                    # The back-off itself is blocked: hand the right of way over.
+                    vehicle.turn, vehicle.yield_to = None, None
+                    self._right_of_way[tuple(sorted((vehicle_id, peer_id)))] = (vehicle_id, now + self.yield_timeout_s)
+                    return None
+                return "backing"  # The back-off manoeuvre runs under its own LiDAR sweep check.
+            peer_stuck = (peer.standoff_since is not None and now - peer.standoff_since >= self.standoff_s
+                          and distance <= self.standoff_radius_m)
+            if peer_stuck and vehicle.yield_backoffs < self.yield_max_backoffs and abs(ego.speed_mps) < .05:
+                if back_off(peer_id):
+                    return "hold"
+            return hold(f"Giving way to {peer_id} (fleet standoff)")
+        if vehicle.standoff_since is None or now - vehicle.standoff_since < self.standoff_s:
+            return None
+        rivals = [(distance, other_id) for other_id, other, distance in self._fleet_peers(vehicle_id, ego, self.standoff_radius_m)
+                  if abs(other.ego.speed_mps) < .1 and other.status not in {"ARRIVED", "PARKED"}
+                  and other.yield_to != vehicle_id]
+        for _, other_id in sorted(rivals):
+            if self._winner(vehicle_id, other_id, now) == other_id:
+                vehicle.yield_to = other_id
+                vehicle.yield_until = now + self.yield_timeout_s
+                vehicle.yield_backoffs = 0
+                if back_off(other_id):
+                    return "hold"
+                # Cannot back off (no driven path or rear blocked): give the right
+                # of way to the other vehicle instead so it backs off.
+                vehicle.yield_to = None
+                self._right_of_way[tuple(sorted((vehicle_id, other_id)))] = (vehicle_id, now + self.yield_timeout_s)
+                return None
+        return None
 
     def _creep(self, vehicle, ego, response, now):
         """Integral boost when a commanded low speed cannot start the vehicle.
@@ -846,7 +1104,7 @@ class UnityDriveSession:
             turn_command = vehicle.turn.update(ego)
             if turn_command['status'] == 'DONE':
                 vehicle.turn = None
-                if abs(ego.speed_mps) < .05 and vehicle.active_command is not None:
+                if abs(ego.speed_mps) < .05 and vehicle.active_command is not None and vehicle.yield_to is None:
                     # The measured end pose differs from the predicted one; plan
                     # onward from where the vehicle actually stopped.
                     error = self._recover(vehicle_id, after_turn=True)

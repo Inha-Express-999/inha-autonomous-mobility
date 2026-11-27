@@ -241,8 +241,11 @@ def prepare_realign(session, vehicle_id, command):
     return False
 
 
-def prepare_reverse_out(session, vehicle_id, command):
+def prepare_reverse_out(session, vehicle_id, command, *, yield_m=None):
     """Reverse along the recently driven trail until an onward route exists.
+
+    With ``yield_m`` the reverse is a fixed back-off (giving way to another
+    vehicle); no onward plan is required and the current mission data is kept.
 
     The trail is the measured path the body just drove forward, so it is
     known drivable; LiDAR keeps checking the rear sweep while reversing. Tries
@@ -252,6 +255,11 @@ def prepare_reverse_out(session, vehicle_id, command):
     vehicle = session.vehicles[vehicle_id]
     ego = vehicle.ego
     trail = [p for p in vehicle.trail if math.dist(p[:2], (ego.x, ego.z)) > .05]
+    if yield_m is not None and sum(math.dist(a[:2], b[:2]) for a, b in zip(trail, trail[1:])) < yield_m:
+        # No recorded path long enough (e.g. just started): back straight out
+        # along the body axis; the LiDAR rear sweep still authorises it.
+        trail = [(ego.x - k * .25 * math.sin(ego.heading_rad), ego.z - k * .25 * math.cos(ego.heading_rad), ego.heading_rad)
+                 for k in range(int(yield_m / .25) + 1, 0, -1)]
     if ego.schema_version < 4 or len(trail) < 8:
         return False
     # Path from the current pose backwards (root positions, forward headings).
@@ -271,7 +279,10 @@ def prepare_reverse_out(session, vehicle_id, command):
         return (dx*math.cos(heading0) - dz*math.sin(heading0), dx*math.sin(heading0) + dz*math.cos(heading0),
                 math.atan2(math.sin(point[2]-heading0), math.cos(point[2]-heading0)))
     from campus_sim.turnaround import TurnSample
-    for distance in [d for d in range(4, 61, 4) if d <= walked[-1]] + ([walked[-1]] if walked[-1] >= 3 else []):
+    distances = [d for d in range(4, 61, 4) if d <= walked[-1]] + ([walked[-1]] if walked[-1] >= 3 else [])
+    if yield_m is not None:
+        distances = [min(yield_m, walked[-1])] if walked[-1] >= 1.5 else []
+    for distance in distances:
         samples, s_at = [], 0.
         index = 0
         while s_at <= distance:
@@ -286,7 +297,7 @@ def prepare_reverse_out(session, vehicle_id, command):
             x, z, h = local((a[0] + ratio*(b[0]-a[0]), a[1] + ratio*(b[1]-a[1]), heading))
             samples.append(TurnSample(x, z, h, -1, 0.))
             s_at += .05
-        if len(samples) < 20:
+        if len(samples) < 20 if yield_m is None else len(samples) < 10:
             continue
         # Curvature by finite differences of heading along the reversed path.
         samples = [TurnSample(q.x, q.z, q.heading_rad, -1,
@@ -299,20 +310,21 @@ def prepare_reverse_out(session, vehicle_id, command):
         root = (rear[0] - ego.rear_axle_offset_m*math.sin(world_heading),
                 rear[1] - ego.rear_axle_offset_m*math.cos(world_heading))
         predicted = ego.model_copy(update=dict(x=root[0], z=root[1], heading_rad=world_heading, speed_mps=0.))
-        planned = replace(vehicle, ego=predicted, last_command_id=None, turn=None)
-        session.vehicles[vehicle_id] = planned
-        try:
-            session.mission(vehicle_id, command, _preview=True)
-        except ValueError:
-            continue
-        finally:
-            session.vehicles[vehicle_id] = vehicle
-        # The onward plan may itself start with a turnaround (e.g. after
-        # backing into a wider strip); it is re-planned from the measured pose
-        # when the reversal completes.
-        retained = {name: getattr(vehicle, name) for name in ('ego', 'token', 'tick', 'received_s', 'connected', 'trail')}
-        vehicle.__dict__.update(planned.__dict__)
-        vehicle.__dict__.update(retained)
+        if yield_m is None:
+            planned = replace(vehicle, ego=predicted, last_command_id=None, turn=None)
+            session.vehicles[vehicle_id] = planned
+            try:
+                session.mission(vehicle_id, command, _preview=True)
+            except ValueError:
+                continue
+            finally:
+                session.vehicles[vehicle_id] = vehicle
+            # The onward plan may itself start with a turnaround (e.g. after
+            # backing into a wider strip); it is re-planned from the measured pose
+            # when the reversal completes.
+            retained = {name: getattr(vehicle, name) for name in ('ego', 'token', 'tick', 'received_s', 'connected', 'trail')}
+            vehicle.__dict__.update(planned.__dict__)
+            vehicle.__dict__.update(retained)
         # The trail itself bounds the motion; corridor and n-point re-plans do
         # not apply to a curved path, so tracking error fails it instead.
         controller = TurnController.from_arcs([samples], wheelbase_m=ego.wheelbase_m, max_steering_rad=ego.max_steering_rad,
