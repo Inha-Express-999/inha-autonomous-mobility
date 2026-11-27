@@ -262,6 +262,7 @@ class PhysicalVehicle:
     stationary_since: float | None = None
     recover_at_s: float = -10.
     recoveries: int = 0
+    recover_failures: int = 0
     creep_since: float | None = None
     creep_boost_mps: float = 0.
     merge_m: float = 0.  # Opening diagonal merge onto the lane (route metres).
@@ -511,13 +512,21 @@ class UnityDriveSession:
         return self._adopt_route(vehicle_id, vehicle, command, lane_edges, own_home, using_lanes,
                                  _allow_turn=_allow_turn and uturn_back is None, _preview=_preview)
 
+    def _edge_points(self, edge):
+        """Edge polyline in Unity X/Z, cached (map geometry is fixed per session)."""
+        cache = self.__dict__.setdefault("_edge_point_cache", {})
+        points = cache.get(edge.id)
+        if points is None:
+            points = cache[edge.id] = [self.coordinates.to_unity(*xy) for xy in edge.polyline]
+        return points
+
     def _route_candidates(self, vehicle, graph, costs, edges_by_id, goal, origin, using_lanes, service,
                           uturn=None, spots=None):
         candidates = []
         for edge in graph.edges:
             if edge.id not in service.costs.costs_s or edge.stairs or not edge.vehicle_allowed:
                 continue
-            points = [self.coordinates.to_unity(*xy) for xy in edge.polyline]
+            points = self._edge_points(edge)
             for i, (a, b) in enumerate(zip(points, points[1:])):
                 distance, ratio, point = projection(origin, a, b)
                 profile = self.lanes.by_edge[edge.id] if using_lanes else None
@@ -538,7 +547,8 @@ class UnityDriveSession:
                 if using_lanes:
                     following = directed_lane_route(graph, costs, edge, goal, self.lanes, self.coordinates,
                                                     vehicle.ego.wheelbase_m / math.tan(vehicle.ego.max_steering_rad),
-                                                    algorithm=service.route_algorithm, uturn=uturn)
+                                                    algorithm=service.route_algorithm, uturn=uturn,
+                                                    points_of=self._edge_points)
                     if following is None:
                         continue
                     chain = [edge, *following]
@@ -547,7 +557,7 @@ class UnityDriveSession:
                         uturn_back = spots[chain[turn_index].id]
                         following = chain[1:turn_index + 1]
                     route_length = sum(e.length_m for e in following)
-                    continuation = [self.coordinates.to_unity(*p) for e in following for p in e.polyline[1:]]
+                    continuation = [p for e in following for p in self._edge_points(e)[1:]]
                 else:
                     planner = AStarPlanner() if service.route_algorithm == "astar" else DijkstraPlanner()
                     route = planner.search(graph, edge.v, goal, costs)
@@ -561,7 +571,7 @@ class UnityDriveSession:
                 route_points = [origin, *remainder, *continuation]
                 if using_lanes:
                     parts = [(remainder, profile["right_offset_m"])]
-                    parts.extend(([self.coordinates.to_unity(*p) for p in e.polyline], self.lanes.by_edge[e.id]["right_offset_m"])
+                    parts.extend((self._edge_points(e), self.lanes.by_edge[e.id]["right_offset_m"])
                                  for e in lane_edges[1:])
                     try:
                         route_points = [origin, *merge_ahead(
@@ -694,7 +704,7 @@ class UnityDriveSession:
         elif vehicle.stationary_since is not None and now - vehicle.stationary_since >= self.stall_replan_s:
             recover = "standstill %.0f s" % (now - vehicle.stationary_since)
         elif (vehicle.lidar_hold_since is not None and now - vehicle.lidar_hold_since >= self.blocked_reroute_s
-              and now - vehicle.recover_at_s >= 1.):
+              and now - vehicle.recover_at_s >= min(30., 2. ** vehicle.recover_failures)):
             blocked = self._blocked_edges(vehicle, ego) | self._current_edge(vehicle, ego)
             fresh = {e for e in blocked if vehicle.avoid_edges.get(e, 0.) <= now}
             vehicle.avoid_edges.update({identifier: now + self.avoid_s for identifier in blocked})
@@ -710,9 +720,11 @@ class UnityDriveSession:
             vehicle.turn = None
             vehicle.turn_hold_since = None
             recover = "turn sweep blocked by LiDAR returns" 
-        if recover and now - vehicle.recover_at_s >= 1. and vehicle.active_command is not None:
+        backoff = min(30., 2. ** vehicle.recover_failures)
+        if recover and now - vehicle.recover_at_s >= backoff and vehicle.active_command is not None:
             vehicle.recover_at_s = now
             error = self._recover(vehicle_id, strategy=strategy)
+            vehicle.recover_failures = vehicle.recover_failures + 1 if error else 0
             vehicle.stationary_since = None if not error else vehicle.stationary_since
             reason = f"Recovery after {recover}: " + (error or "re-planned from measured pose")
             vehicle.reason = reason
@@ -720,7 +732,7 @@ class UnityDriveSession:
                             status=vehicle.status, reason=reason)
             return response
         if abs(ego.speed_mps) > 1.:
-            vehicle.recoveries = 0
+            vehicle.recoveries = vehicle.recover_failures = 0
             vehicle.turn_min_reverse_m = 0.
         self._creep(vehicle, ego, response, now)
         return response
@@ -733,7 +745,7 @@ class UnityDriveSession:
             profile = self.lanes.by_edge.get(identifier) if self.lanes else None
             if profile is None or identifier not in edges:
                 continue
-            centre = [self.coordinates.to_unity(*p) for p in edges[identifier].polyline]
+            centre = self._edge_points(edges[identifier])
             for a, b in zip(centre, centre[1:]):
                 if math.dist(a, b) <= .01:
                     continue
@@ -772,7 +784,7 @@ class UnityDriveSession:
             profile = self.lanes.by_edge.get(identifier)
             if profile is None or identifier not in edges:
                 continue
-            centre = [self.coordinates.to_unity(*p) for p in edges[identifier].polyline]
+            centre = self._edge_points(edges[identifier])
             lane = []
             for a, b in zip(centre, centre[1:]):
                 if math.dist(a, b) > .01:

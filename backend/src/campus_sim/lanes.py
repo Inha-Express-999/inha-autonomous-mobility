@@ -113,7 +113,7 @@ def is_uturn(previous, following):
 
 
 def directed_lane_route(graph, costs, incoming, goal, profiles, coordinates, minimum_radius,
-                        algorithm="astar", uturn=None, uturn_cost_s=30.):
+                        algorithm="astar", uturn=None, uturn_cost_s=30., points_of=None):
     """A* or Dijkstra over directed edges; a node alone loses turn feasibility.
 
     Returns following edges (excluding incoming), or None. The same geometric
@@ -129,8 +129,8 @@ def directed_lane_route(graph, costs, incoming, goal, profiles, coordinates, min
         raise ValueError("Unknown lane route algorithm")
     scale = AStarPlanner().heuristic_scale(graph, costs) if algorithm == "astar" else 0.
     by_id = {edge.id: edge for edge in graph.edges}
-    parts = {edge.id: ([coordinates.to_unity(*point) for point in edge.polyline],
-                      profiles.by_edge[edge.id]["right_offset_m"]) for edge in graph.edges}
+    points_of = points_of or (lambda edge: [coordinates.to_unity(*point) for point in edge.polyline])
+    parts = {edge.id: (points_of(edge), profiles.by_edge[edge.id]["right_offset_m"]) for edge in graph.edges}
     best, parent = {incoming.id: 0.0}, {}
     heap = [(math.dist(graph.nodes[incoming.v], graph.nodes[goal]) * scale, 0.0, incoming.id)]
     while heap:
@@ -174,6 +174,12 @@ def lane_path(parts, minimum_radius):
     """
     segments = []
     owners = []  # Index of the part each (merged) segment starts in.
+    inner = []  # Vertices absorbed into each merged segment.
+
+    def off_chord(points, start, end):
+        length = math.dist(start, end)
+        return max(abs((end[0] - start[0]) * (start[1] - q[1]) - (start[0] - q[0]) * (end[1] - start[1])) / length
+                   for q in points) if length > 0 else math.inf
     for index, (points, offset) in enumerate(parts):
         for a, b in zip(points, points[1:]):
             if math.dist(a, b) < .01:
@@ -181,11 +187,17 @@ def lane_path(parts, minimum_radius):
             direction = unit(a, b)
             if segments and math.dist(segments[-1][1], a) < .02 and abs(segments[-1][2] - offset) < .01:
                 previous = unit(segments[-1][0], segments[-1][1])
-                if sum(previous[j] * direction[j] for j in (0, 1)) > .9995:
+                # Merge only a vertex that really lies on the chord: comparing
+                # directions alone lets a gently curving road collapse into one
+                # long chord metres off the road (seen: 3.6 m over 445 m).
+                if (sum(previous[j] * direction[j] for j in (0, 1)) > .9995 and
+                        off_chord([*inner[-1], a], segments[-1][0], b) <= .05):
                     segments[-1] = (segments[-1][0], b, offset)
+                    inner[-1].append(a)
                     continue
             segments.append((a, b, offset))
             owners.append(index)
+            inner.append([])
     if not segments:
         raise ValueError("No lane geometry")
     starts = [shift(a, unit(a, b), offset) for a, b, offset in segments]

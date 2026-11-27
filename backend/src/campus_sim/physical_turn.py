@@ -36,7 +36,8 @@ def _turn_segments(session, half_width):
         for edge in session.session.service.graph.edges:
             if edge.id not in profiles or not session.lanes.feasible(edge, half_width):
                 continue
-            points = [session.coordinates.to_unity(*p) for p in edge.polyline]
+            points = session._edge_points(edge) if hasattr(session, '_edge_points') else \
+                [session.coordinates.to_unity(*p) for p in edge.polyline]
             for a, b in zip(points, points[1:]):
                 length = math.dist(a, b)
                 if length > .1:
@@ -279,7 +280,7 @@ def prepare_reverse_out(session, vehicle_id, command, *, yield_m=None):
         return (dx*math.cos(heading0) - dz*math.sin(heading0), dx*math.sin(heading0) + dz*math.cos(heading0),
                 math.atan2(math.sin(point[2]-heading0), math.cos(point[2]-heading0)))
     from campus_sim.turnaround import TurnSample
-    distances = [d for d in range(4, 61, 4) if d <= walked[-1]] + ([walked[-1]] if walked[-1] >= 3 else [])
+    distances = [d for d in (4, 8, 16, 32, 60) if d <= walked[-1]] + ([walked[-1]] if 3 <= walked[-1] < 60 else [])
     if yield_m is not None:
         distances = [min(yield_m, walked[-1])] if walked[-1] >= 1.5 else []
     for distance in distances:
@@ -355,7 +356,7 @@ def uturn_spot(session, ego, edge):
     profile = session.lanes.by_edge.get(edge.id)
     if profile is None or not session.lanes.feasible(edge, ego.half_width_m):
         return None
-    points = [session.coordinates.to_unity(*p) for p in edge.polyline]
+    points = session._edge_points(edge)
     a, b = points[-2], points[-1]
     length = math.dist(a, b)
     direction = ((b[0]-a[0])/length, (b[1]-a[1])/length) if length > 0 else None

@@ -296,3 +296,54 @@ def test_stop_occupied_by_a_parked_fleet_vehicle_is_served_from_behind():
     result = ss.fleet_tour(assignments, start_poses=poses, max_s=120.)
     assert_fleet_done(result, assignments)
     assert result["V02"]["longest_stop_s"] < STALL_LIMIT_S
+
+
+def test_lane_path_never_cuts_a_gently_curving_road_with_a_long_chord():
+    # Unity trial: merging by direction alone turned the road to dorm 2 into a
+    # 445 m chord up to 3.6 m off the lane, so the car hugged the kerb and LiDAR
+    # stopped it. Every lane-line point must stay on the built route.
+    from campus_sim.lanes import shift, unit
+    from campus_sim.map_coordinates import projection
+    session = DemoSession()
+    clock = ss.Clock()
+    session.physical.clock = clock
+    token = session.physical.connect("V01")
+    session.physical.observation("V01", token, ss.observation(session, ss.home_pose(session, "V01"), 1))
+    session.physical.mission("V01", AutoMission(run_id=session.run_id, command_id="chord", stop_id="dorm_2_road_candidate",
+                                                driving_profile="campus_lidar", cruise_speed_kmh=18))
+    vehicle = session.physical.vehicles["V01"]
+    route = vehicle.route_unity
+    edges = {e.id: e for e in session.service.graph.edges}
+    worst = 0.
+    for edge_id in vehicle.lane_edge_ids:
+        points = session.physical._edge_points(edges[edge_id])
+        offset = session.physical.lanes.by_edge[edge_id]["right_offset_m"]
+        for a, b in zip(points, points[1:]):
+            if math.dist(a, b) < 20:
+                continue  # Junction connectors legitimately leave short pieces.
+            middle = shift(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), unit(a, b), offset)
+            worst = max(worst, min(projection(middle, p, q)[0] for p, q in zip(route, route[1:])))
+    assert worst < .1
+
+
+def test_failed_recovery_backs_off_instead_of_starving_the_session():
+    # Unity trial: a recovery that kept failing ran every second and held the
+    # shared session lock, so all three vehicles lost control commands.
+    session = DemoSession()
+    clock = ss.Clock()
+    session.physical.clock = clock
+    token = session.physical.connect("V01")
+    car = ss.home_pose(session, "V01")
+    physical = session.physical
+    physical.observation("V01", token, ss.observation(session, car, 1))
+    physical.mission("V01", AutoMission(run_id=session.run_id, command_id="b", stop_id="library_road_candidate",
+                                        driving_profile="campus_lidar", cruise_speed_kmh=18))
+    calls = []
+    physical._recover = lambda vehicle_id, **kwargs: calls.append(clock()) or "no plan"
+    vehicle = physical.vehicles["V01"]
+    vehicle.status, vehicle.recoverable, vehicle.reason = "OFF_ROUTE", True, "Outside lane/vehicle-width corridor"
+    for tick in range(2, 400):  # 40 s of a vehicle that can never be re-planned.
+        clock.t += .1
+        physical.observation("V01", token, ss.observation(session, car, tick))
+        vehicle.status, vehicle.recoverable = "OFF_ROUTE", True
+    assert 3 <= len(calls) <= 7  # 1, 2, 4, 8, 16 s ... not 40 attempts.
