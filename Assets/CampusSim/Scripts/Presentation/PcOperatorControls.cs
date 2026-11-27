@@ -30,7 +30,7 @@ namespace InhaExpress.Client.Presentation
         private float heightVelocity;
         private Vector3 mapCenter, initialCenter;
         private float mapYaw, mapPitch = 65, fit, mapZoom = 1, followDistance = 8;
-        private Bounds bounds;
+        private Bounds bounds, fleetMapBounds;
         private bool initialized;
         private bool panGesture, rotateGesture;
         private Vector3 trackedPoint, trackVelocity;
@@ -78,6 +78,7 @@ namespace InhaExpress.Client.Presentation
             originalFarClip = output.farClipPlane;
             originalFov = output.fieldOfView;
             bounds = mapBounds;
+            fleetMapBounds = mapBounds;
             initialCenter = mapCenter = bounds.center;
             fit = fittedSize;
             initialPitch = mapPitch = pitch;
@@ -141,6 +142,12 @@ namespace InhaExpress.Client.Presentation
             UpdateFollowDistance();
             initialized = true;
             ApplyMapPose();
+        }
+
+        public void SetFleetMapBounds(Bounds serviceBounds)
+        {
+            if (serviceBounds.size.x > 0 && serviceBounds.size.z > 0)
+                fleetMapBounds = serviceBounds;
         }
 
         public bool HasVehicle(string id) => id != null && vehicles.TryGetValue(id, out var v) &&
@@ -327,15 +334,18 @@ namespace InhaExpress.Client.Presentation
             }
             var area = output.rect;
             // Fixed north-up campus coverage makes a vehicle's location legible.
-            float insetHeight = area.height * .48f;
+            float insetHeight = area.height * .72f;
             float insetWidth = Mathf.Min(area.width * .27f, insetHeight * Screen.height / Mathf.Max(1, Screen.width));
             overviewCamera.rect = FleetView
                 ? new Rect(area.x, area.y, area.width / (fleetPanes.Count + 1), area.height)
                 : new Rect(area.x + area.width * .01f, area.yMax - insetHeight - area.height * .025f, insetWidth, insetHeight);
             overviewCamera.ResetAspect();
-            overviewCamera.orthographicSize = Mathf.Max(bounds.size.z * .5f,
-                bounds.size.x * .5f / Mathf.Max(.01f, overviewCamera.aspect)) * 1.06f;
-            overviewCamera.transform.SetPositionAndRotation(initialCenter + Vector3.up * 1000,
+            overviewCamera.orthographicSize = FleetView ? Mathf.Max(fleetMapBounds.size.z * .5f,
+                fleetMapBounds.size.x * .5f / Mathf.Max(.01f, overviewCamera.aspect)) * 1.06f : 65f;
+            var center = FleetView ? fleetMapBounds.center : initialCenter;
+            if (!FleetView && SelectedVehicle?.VehicleTransform != null)
+                center = SelectedVehicle.VehicleTransform.position;
+            overviewCamera.transform.SetPositionAndRotation(center + Vector3.up * 1000,
                 Quaternion.Euler(90, 0, 0));
             overviewCamera.enabled = true;
         }

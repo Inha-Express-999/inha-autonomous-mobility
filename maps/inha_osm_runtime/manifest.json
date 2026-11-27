@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "hash_format": "sha256-utf8-lf-v1",
-  "build_project_version": "0.6.2.0",
+  "build_project_version": "0.6.3.0",
   "map_version": "inha-osm-unity-v2",
   "geometry_source": "cached_osm_and_unity_centerlines",
   "synthetic_geometry": false,
@@ -63,7 +63,7 @@
     },
     "project_version": {
       "path": "VERSION",
-      "sha256": "aaee17fbe4cb179cfd5fbd4dcb9085d0d26fd62cb58b9f7834378b88f4ee42a8"
+      "sha256": "02e0159f898390ce1b0acd6ce10f5c1ba451538c3043fdc1a89d423823d11249"
     },
     "expanded_osm": {
       "path": "Docs/MapResearch/2026-09-17/expanded_campus.osm",

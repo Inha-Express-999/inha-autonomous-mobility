@@ -245,6 +245,19 @@ namespace InhaExpress.Client.Presentation
                 if (crowdOverlay != null && map != null) crowdOverlay.Initialize(map, worldCamera);
                 OperatorControls = gameObject.AddComponent<PcOperatorControls>();
                 OperatorControls.Initialize(worldCamera, framingBounds, fittedSize, mobile ? 55 : 65, mobile ? 25 : 0);
+                if (!mobile && map != null)
+                {
+                    var serviceMarkers = Array.FindAll(map.markers, m => m.kind == ServerMapMarker.MarkerKind.Hub ||
+                        m.kind == ServerMapMarker.MarkerKind.Stop &&
+                        !(m.serverId ?? "").StartsWith("dorm_", StringComparison.Ordinal));
+                    if (serviceMarkers.Length > 0)
+                    {
+                        var serviceBounds = new Bounds(serviceMarkers[0].transform.position, Vector3.zero);
+                        foreach (var marker in serviceMarkers) serviceBounds.Encapsulate(marker.transform.position);
+                        serviceBounds.Expand(new Vector3(70, 0, 70));
+                        OperatorControls.SetFleetMapBounds(serviceBounds);
+                    }
+                }
                 OperatorControls.InputEnabled = !mobile;
                 foreach (var bound in OperatorControls.Vehicles)
                     if (!mobile && bound is IAutonomousVehicle target && !automaticClients.ContainsKey(target.OperatorVehicleId))
@@ -386,7 +399,9 @@ namespace InhaExpress.Client.Presentation
             for (int i = 0; i < 3; i++)
             {
                 var layer = FixtureUiFactory.Rect(desktopMap, "V0" + (i + 1) + " Planned Route", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-                routeOverlays[i] = layer.gameObject.AddComponent<CampusRouteOverlay>();
+                layer.gameObject.AddComponent<RectMask2D>();
+                var route = FixtureUiFactory.Rect(layer, "Clipped route", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+                routeOverlays[i] = route.gameObject.AddComponent<CampusRouteOverlay>();
                 routeOverlays[i].color = VehicleColors[i];
                 routeOverlays[i].raycastTarget = false;
             }
@@ -1643,8 +1658,6 @@ namespace InhaExpress.Client.Presentation
             if (worldCamera == null || safeRoot == null) return;
             // Map-projected overlays belong to the single overview camera only.
             bool overview = OperatorControls == null || !OperatorControls.IsFollowing && !OperatorControls.FleetView;
-            if (routeOverlays != null) foreach (var overlay in routeOverlays)
-                if (overlay != null) overlay.ShowOverview = overview;
             if (crowdOverlay != null) crowdOverlay.ShowOverview = overview;
             if (lastScreenSize != new Vector2Int(Screen.width, Screen.height) || lastSafeArea != Screen.safeArea)
             {
@@ -1662,6 +1675,22 @@ namespace InhaExpress.Client.Presentation
                 view = new Rect((screenRect.x * Screen.width - safe.x) / safe.width,
                     (screenRect.y * Screen.height - safe.y) / safe.height,
                     screenRect.width * Screen.width / safe.width, screenRect.height * Screen.height / safe.height);
+            }
+            if (routeOverlays != null)
+            {
+                var area = MapViewport;
+                for (int i = 0; i < routeOverlays.Length; i++)
+                {
+                    var overlay = routeOverlays[i];
+                    if (overlay == null) continue;
+                    overlay.SetProjectionCamera(projectionCamera);
+                    overlay.ShowOverview = overview || inset && (OperatorControls.FleetView ||
+                        OperatorControls.SelectedVehicle?.OperatorVehicleId == "V0" + (i + 1));
+                    var clip = (RectTransform)overlay.transform.parent;
+                    clip.anchorMin = new Vector2((view.x - area.x) / area.width, (view.y - area.y) / area.height);
+                    clip.anchorMax = new Vector2((view.xMax - area.x) / area.width, (view.yMax - area.y) / area.height);
+                    clip.offsetMin = clip.offsetMax = Vector2.zero;
+                }
             }
             if (inset && overviewCaption != null && desktopMap != null)
             {

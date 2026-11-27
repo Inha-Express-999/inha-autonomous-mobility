@@ -23,9 +23,16 @@ namespace InhaExpress.Client.Presentation
             set { if (overview == value) return; overview = value; SetVerticesDirty(); }
         }
 
+        public void SetProjectionCamera(Camera camera)
+        {
+            if (view == camera) return;
+            view = camera;
+            SetVerticesDirty();
+        }
+
         public void SetRoute(Camera camera, string id, Vector3[] route, float travelled, bool active)
         {
-            view = camera;
+            SetProjectionCamera(camera);
             if (mission != id || points == null && route != null && route.Length > 1)
             {
                 mission = id;
