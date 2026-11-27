@@ -12,6 +12,10 @@ scripts\start_recovery_server.cmd
 
 다른 DB/포트: `scripts\start_recovery_server.cmd -Database tmp/my-demo.db -Port 8765`. DB 경로는 상대 경로인 경우 저장소 루트 기준이다. `-CheckOnly`는 DB를 생성/열고 복원 호환성을 검사한 후 종료한다. 포트 사용 중이면 기존 서버를 종료하지 않고 실행을 거부한다. 손상 DB도 지우지 않는다. 기본 바인딩은 이 PC의 loopback이며 모바일 LAN 접속용 실행 스크립트가 아니다.
 
+## 관제 서버 제어 버튼
+
+PC가 자동 실행한 서버는 관제의 `서버 끊김` 버튼으로 종료하고 `서버 복구`로 같은 DB와 설정을 사용해 다시 실행할 수 있다. 외부 서버에는 적용하지 않는다. [시연 동작과 한계](PC_DISCONNECT_DEMO.md)를 참고한다.
+
 ## 관제 복구 안내
 
 PC 관제 제목 아래에 서버가 보고한 복구 상태를 표시한다. 모바일 화면은 변경하지 않는다.
@@ -37,7 +41,7 @@ PC 관제 제목 아래에 서버가 보고한 복구 상태를 표시한다. �
 .venv/Scripts/python.exe -m campus_sim.desktop_server --host 127.0.0.1 --port 8765 --state-db tmp/physical-service.db
 ```
 
-Unity PC_Bootstrap은 호환되는 실행 중 서버를 재사용한다. Unity가 서버를 직접 실행하게 하려면 Unity/Hub 실행 전에 `CAMPUS_SIM_RECOVERY_DB` 환경변수에 전용 DB의 절대 경로를 지정할 수 있다. 설정하지 않으면 기존 메모리 전용 동작이다. 기본값을 바꾸지 않아 기존 합성 웹 실험/초기화 흐름에 데이터를 섞지 않는다.
+Unity PC_Bootstrap은 호환되는 실행 중 서버를 재사용한다. 2026-11-26 변경: PC가 직접 자동 실행하는 서버는 기본적으로 저장 모드를 사용한다. Editor는 프로젝트의 `tmp/pc-auto-recovery.db`, Windows Player는 `Application.persistentDataPath/pc-auto-recovery.db`를 사용한다. Play 종료 후에도 DB를 보존하며 다음 Play에서 같은 DB를 읽는다. `CAMPUS_SIM_RECOVERY_DB`를 지정하면 우선하며 상대 경로는 서버 root 기준이다. 실행 중인 서버를 재사용할 때는 해당 서버의 저장 설정을 바꾸지 않는다. 따라서 기존 메모리 서버라면 저장 모드로 바뀌지 않으며 관제 상태를 확인해야 한다. Python 단독 실행의 기본 메모리 모드와 수동 실행기의 DB 경로는 유지한다.
 
 같은 DB로 재시작하면 새 run ID를 발급하고 이전 요청·배차·단계를 복원한다. 차량 연결 토큰, 센서 관측, 경로/조향 명령, 단조 시계, 에너지 거리 누적의 직전 위치는 복원하지 않는다. 신선한 차량 관측을 받기 전에는 배차/경로 재개를 하지 않으며, 관측 이후 같은 단계의 목적지로 새 mission을 생성한다. 승하차 대기 시간은 안전하게 다시 시작하고, 서버가 꺼진 시간을 운송/충전 시간으로 계산하지 않는다. 완료된 요청은 완료로 보존한다.
 

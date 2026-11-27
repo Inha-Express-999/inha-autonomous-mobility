@@ -84,7 +84,7 @@ namespace InhaExpress.Client.Presentation
         private Text selectedSpeed, queueDetails;
         private RectTransform queueContent, queueViewport;
         private Toggle[] weatherToggles;
-        // Map view mode: 기본 = single map/follow view, 전체 = one chase view per vehicle.
+        // Map view mode: 기본 = single map/follow view, 전체 = campus overview plus one chase view per vehicle.
         private Image[] viewModeSurfaces;
         private Text[] viewModeLabels;
         private RectTransform fleetLayer;
@@ -362,7 +362,7 @@ namespace InhaExpress.Client.Presentation
             // Right to left: weather choices (8..216), disconnect demo (224..360),
             // crowd prior buttons (368..744); the title keeps the remaining width.
             disconnectButton = UiButton(RightTop(mapHeader, "Disconnect Demo", 5, 136, 34, 224),
-                "연결 끊김 시연", () => ActiveAutomaticClient?.ToggleDemoConnection());
+                "서버 끊김", ToggleServerConnection);
             disconnectLabel = disconnectButton.GetComponentInChildren<Text>();
             desktopMap = FixtureUiFactory.Rect(workspace, "Map Viewport", Vector2.zero, Vector2.one,
                 new Vector2(20, 248), new Vector2(-20, -184));
@@ -603,10 +603,12 @@ namespace InhaExpress.Client.Presentation
         }
 
         // Top-right edge of the live map. The switch only changes which cameras draw the map area.
+        private Text overviewCaption;
+
         private void BuildViewModeSwitch()
         {
             fleetLayer = FixtureUiFactory.Rect(desktopMap, "Fleet Views", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
-            fleetDividers = new RectTransform[2];
+            fleetDividers = new RectTransform[3];
             fleetBadges = new RectTransform[3];
             fleetBadgeLabels = new Text[3];
             var paper = FixtureUiPalette.Canvas; paper.a = 1;
@@ -635,6 +637,12 @@ namespace InhaExpress.Client.Presentation
                 });
             }
             fleetLayer.gameObject.SetActive(false);
+            var captionRect = FixtureUiFactory.Rect(desktopMap, "Overview caption", Vector2.up, Vector2.up,
+                new Vector2(12, -30), new Vector2(190, -8));
+            Surface(captionRect, new Color(1, 1, 1, .9f));
+            overviewCaption = FixtureUiFactory.Text(captionRect, "Label", "전체 지도", 12,
+                FixtureUiPalette.Ink, TextAnchor.MiddleCenter, FontStyle.Bold);
+            captionRect.gameObject.SetActive(false);
 
             var holder = RightTop(desktopMap, "View Mode", 8, 56, 62, 8);
             var background = Surface(holder, Color.white); background.raycastTarget = true;
@@ -673,20 +681,26 @@ namespace InhaExpress.Client.Presentation
                 viewModeLabels[i].color = on ? Color.white : FixtureUiPalette.Ink;
             }
             if (fleetLayer.gameObject.activeSelf != fleet) fleetLayer.gameObject.SetActive(fleet);
+            if (overviewCaption != null)
+            {
+                bool following = OperatorControls != null && OperatorControls.IsFollowing;
+                overviewCaption.transform.parent.gameObject.SetActive(fleet || following);
+                overviewCaption.text = fleet ? "전체 지도 · 차량 위치" :
+                    (OperatorControls?.SelectedVehicle?.OperatorVehicleId ?? "") + " · 현재 위치";
+            }
             if (!fleet) return;
             int count = OperatorControls.FleetPaneCount;
             for (int i = 0; i < fleetBadges.Length; i++)
             {
                 var vehicle = i < count ? OperatorControls.FleetPaneVehicle(i) : null;
                 fleetBadges[i].gameObject.SetActive(vehicle != null);
-                if (i > 0) fleetDividers[i - 1].gameObject.SetActive(vehicle != null);
+                fleetDividers[i].gameObject.SetActive(vehicle != null);
                 if (vehicle == null) continue;
-                var corner = new Vector2((float)i / count, 1);
+                var corner = new Vector2((float)(i + 1) / (count + 1), 1);
                 fleetBadges[i].anchorMin = fleetBadges[i].anchorMax = corner;
-                if (i > 0)
                 {
-                    fleetDividers[i - 1].anchorMin = new Vector2(corner.x, 0);
-                    fleetDividers[i - 1].anchorMax = corner;
+                    fleetDividers[i].anchorMin = new Vector2(corner.x, 0);
+                    fleetDividers[i].anchorMax = corner;
                 }
                 string id = vehicle.OperatorVehicleId;
                 int color = id == "V01" ? 0 : id == "V02" ? 1 : id == "V03" ? 2 : i % 3;
@@ -1358,19 +1372,23 @@ namespace InhaExpress.Client.Presentation
             return FixtureUiFactory.Text(holder, name, value, size, FixtureUiPalette.Ink, TextAnchor.MiddleLeft, bold ? FontStyle.Bold : FontStyle.Normal);
         }
 
+        private void ToggleServerConnection()
+        {
+            var launcher = GetComponent<DesktopServerLauncher>();
+            if (launcher != null && !launcher.Busy && launcher.CanControlServer)
+                launcher.StartCoroutine(launcher.ToggleServerConnection());
+        }
+
         private void RefreshDisconnectDemo()
         {
-            var client = ActiveAutomaticClient;
-            bool held = client != null && client.DemoDisconnected;
-            disconnectButton.interactable = client != null && (client.CanRestoreDemo || client.CanDisconnectDemo);
-            disconnectLabel.text = held ? "차량 연결 복구" : "연결 끊김 시연";
-            if (client == null) disconnectStatus.text = "시연할 차량을 선택하세요";
-            else if (held) disconnectStatus.text = $"{client.VehicleId} 단절 · {client.SpeedMps * 3.6f:F1} km/h · " +
-                (client.CanRestoreDemo ? "정지 유지 · 복구 가능" : "제동 중 · 정지 후 복구");
-            else if (client.DemoUsed) disconnectStatus.text = $"{client.VehicleId} · " +
-                (client.Connected ? client.Status : "재연결 시도 중 · 제동 유지");
-            else disconnectStatus.text = client.CanDisconnectDemo ? $"{client.VehicleId} 운행 중 · 단절 시 자동 제동" :
-                $"{client.VehicleId} · 운행 중 시연 가능";
+            var launcher = GetComponent<DesktopServerLauncher>();
+            bool controllable = launcher != null && launcher.CanControlServer;
+            bool running = controllable && launcher.OwnedServerRunning;
+            disconnectButton.interactable = controllable && !launcher.Busy;
+            disconnectLabel.text = launcher != null && launcher.Busy ? "처리 중…" : running ? "서버 끊김" : "서버 복구";
+            if (!controllable) disconnectStatus.text = "외부 서버 · 실행한 곳에서 관리하세요";
+            else if (!string.IsNullOrEmpty(launcher.ControlStatus)) disconnectStatus.text = launcher.ControlStatus;
+            else disconnectStatus.text = running ? "전체 차량 연결 · 서버 끊김 시 제동" : "서버 응답 없음 · 서버 복구 가능";
         }
 
         private void Update()
@@ -1633,7 +1651,27 @@ namespace InhaExpress.Client.Presentation
                 Canvas.ForceUpdateCanvases();
                 RefreshViewport();
             }
+            var projectionCamera = worldCamera;
             var view = MapViewport;
+            bool inset = !mobile && OperatorControls != null && (OperatorControls.IsFollowing || OperatorControls.FleetView);
+            if (inset && OperatorControls.OverviewCamera != null)
+            {
+                projectionCamera = OperatorControls.OverviewCamera;
+                var screenRect = projectionCamera.rect;
+                var safe = Screen.safeArea;
+                view = new Rect((screenRect.x * Screen.width - safe.x) / safe.width,
+                    (screenRect.y * Screen.height - safe.y) / safe.height,
+                    screenRect.width * Screen.width / safe.width, screenRect.height * Screen.height / safe.height);
+            }
+            if (inset && overviewCaption != null && desktopMap != null)
+            {
+                var captionRect = (RectTransform)overviewCaption.transform.parent;
+                var area = MapViewport;
+                captionRect.anchorMin = captionRect.anchorMax = new Vector2(
+                    (view.x - area.x) / area.width, (view.yMax - area.y) / area.height);
+                captionRect.offsetMin = new Vector2(2, -22);
+                captionRect.offsetMax = new Vector2(desktopMap.rect.width * view.width / area.width - 2, -2);
+            }
             var size = safeRoot.rect.size;
             var bounds = new Rect(view.x * size.x + 8, view.y * size.y + 8, view.width * size.x - 16, view.height * size.y - 16);
             placedLabels.Clear();
@@ -1644,8 +1682,8 @@ namespace InhaExpress.Client.Presentation
             {
                 // Fleet badges remain visible in the PC overview independently
                 // of optional hub/debug markers. Follow view stays unobstructed.
-                bool fleetOverview = !mobile && pin.vehicleId != null && overview;
-                if ((!mobile && !showWorldMarkers && !fleetOverview) || pin.target == null)
+                bool fleetOverview = !mobile && pin.vehicleId != null && (overview || inset);
+                if ((inset && (pin.vehicleId == null || !OperatorControls.FleetView && pin.vehicleId != OperatorControls.SelectedVehicle?.OperatorVehicleId)) || (!mobile && !showWorldMarkers && !fleetOverview) || pin.target == null)
                 { pin.root.gameObject.SetActive(false); pin.hovered = false; continue; }
                 var position = pin.target.position;
                 if (mobile && pin.vehicleId != null)
@@ -1654,14 +1692,14 @@ namespace InhaExpress.Client.Presentation
                     if (entry == null || !string.IsNullOrEmpty(map.LastError)) { pin.root.gameObject.SetActive(false); continue; }
                     position = entry.position_unity; position.y = pin.target.position.y;
                 }
-                var point = worldCamera.WorldToViewportPoint(position);
+                var point = projectionCamera.WorldToViewportPoint(position);
                 bool visible = point.z > 0 && point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1;
                 pin.root.gameObject.SetActive(visible);
                 if (!visible) { pin.hovered = false; continue; }
                 var anchor = view.position + Vector2.Scale(new Vector2(point.x, point.y), view.size);
                 pin.root.anchorMin = pin.root.anchorMax = anchor;
                 var origin = Vector2.Scale(anchor, size);
-                bool showLabel = pin.vehicleId != null || (!mobile && (pin.hovered || selectedHub == pin));
+                bool showLabel = !inset && (pin.vehicleId != null || (!mobile && (pin.hovered || selectedHub == pin)));
                 pin.label.gameObject.SetActive(showLabel);
                 pin.leader.gameObject.SetActive(showLabel);
                 if (!showLabel) continue;

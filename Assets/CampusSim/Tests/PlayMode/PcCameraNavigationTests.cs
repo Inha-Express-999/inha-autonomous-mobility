@@ -149,7 +149,7 @@ namespace InhaExpress.Client.Tests
         }
 
         [UnityTest]
-        public IEnumerator FleetViewShowsEveryVehicleSideBySideAndRestoresTheSingleView()
+        public IEnumerator FleetViewShowsMapAndEveryVehicleAndRestoresTheSingleView()
         {
             var cameraObject = new GameObject("Fleet output camera test");
             var controlsObject = new GameObject("Fleet controls test");
@@ -174,6 +174,9 @@ namespace InhaExpress.Client.Tests
                 Assert.That(camera.enabled, Is.False);
                 yield return null;
                 yield return null;
+                Assert.That(controls.OverviewCamera.enabled, Is.True);
+                Assert.That(controls.OverviewCamera.rect.x, Is.EqualTo(.1f).Within(.0001f));
+                Assert.That(controls.OverviewCamera.rect.width, Is.EqualTo(.15f).Within(.0001f));
                 for (int i = 0; i < 3; i++)
                 {
                     var vehicle = controls.FleetPaneVehicle(i);
@@ -181,8 +184,8 @@ namespace InhaExpress.Client.Tests
                     Assert.That(vehicle.OperatorVehicleId, Is.EqualTo("V0" + (i + 1)));
                     Assert.That(pane.enabled, Is.True);
                     Assert.That(pane.orthographic, Is.False);
-                    Assert.That(pane.rect.x, Is.EqualTo(.1f + .2f * i).Within(.0001f));
-                    Assert.That(pane.rect.width, Is.EqualTo(.2f).Within(.0001f));
+                    Assert.That(pane.rect.x, Is.EqualTo(.1f + .15f * (i + 1)).Within(.0001f));
+                    Assert.That(pane.rect.width, Is.EqualTo(.15f).Within(.0001f));
                     Assert.That(pane.rect.y, Is.EqualTo(.2f).Within(.0001f));
                     Assert.That(pane.rect.height, Is.EqualTo(.5f).Within(.0001f));
                     var point = pane.WorldToViewportPoint(vehicle.VehicleTransform.position);
@@ -206,6 +209,17 @@ namespace InhaExpress.Client.Tests
                 Assert.That(controls.SetFleetView(false), Is.False);
                 Assert.That(camera.enabled, Is.True);
                 for (int i = 0; i < 3; i++) Assert.That(controls.FleetPaneCamera(i).enabled, Is.False);
+                Assert.That(controls.SelectVehicle("V01"), Is.True);
+                yield return null;
+                yield return null;
+                Assert.That(controls.OverviewCamera.enabled, Is.True);
+                Assert.That(controls.OverviewCamera.rect.width, Is.LessThan(camera.rect.width * .3f));
+                Assert.That(controls.OverviewCamera.rect.xMin, Is.GreaterThanOrEqualTo(camera.rect.xMin));
+                Assert.That(controls.OverviewCamera.rect.yMax, Is.LessThanOrEqualTo(camera.rect.yMax));
+                controls.DeselectVehicle();
+                yield return null;
+                yield return null;
+                Assert.That(controls.OverviewCamera.enabled, Is.False);
                 Object.Destroy(controlsObject);
                 yield return null;
                 Assert.That(Object.FindObjectsByType<Camera>(FindObjectsInactive.Include, FindObjectsSortMode.None).Length, Is.EqualTo(1));
