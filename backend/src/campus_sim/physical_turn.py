@@ -126,7 +126,10 @@ def prepare_turn(session, vehicle_id, command):
     ego=vehicle.ego
     if ego.schema_version < 4 or command.driving_profile not in {'campus_fast_no_obstacles','campus_lidar'}:
         return False
+    from campus_sim.physical_lidar import manoeuvre_blocked
     for controller, center, heading, predicted in turn_candidates(session, ego, getattr(vehicle, 'turn_min_reverse_m', 0.)):
+        if manoeuvre_blocked(ego, controller, center, heading):
+            continue
         planned=replace(vehicle,ego=predicted,last_command_id=None,turn=None)
         session.vehicles[vehicle_id]=planned
         try:
@@ -171,6 +174,8 @@ def prepare_realign(session, vehicle_id, command):
     until the body is aligned with either road direction, then proves an
     onward route from the predicted end pose. Never moves the measured pose.
     """
+    from types import SimpleNamespace
+    from campus_sim.physical_lidar import manoeuvre_blocked
     from campus_sim.turnaround import n_point_arcs
     vehicle=session.vehicles[vehicle_id]
     ego=vehicle.ego
@@ -210,6 +215,8 @@ def prepare_realign(session, vehicle_id, command):
                 except ValueError:
                     continue
                 if not arcs:
+                    continue
+                if manoeuvre_blocked(ego, SimpleNamespace(arcs=arcs), center, heading):
                     continue
                 end=arcs[-1][-1]
                 world_heading=heading+end.heading_rad
@@ -304,6 +311,10 @@ def prepare_reverse_out(session, vehicle_id, command, *, yield_m=None):
         samples = [TurnSample(q.x, q.z, q.heading_rad, -1,
                               (samples[min(i+1, len(samples)-1)].heading_rad - samples[max(i-1, 0)].heading_rad) / .1)
                    for i, q in enumerate(samples)]
+        from types import SimpleNamespace
+        from campus_sim.physical_lidar import manoeuvre_blocked
+        if manoeuvre_blocked(ego, SimpleNamespace(arcs=[samples]), center, heading0):
+            continue
         last = samples[-1]
         world_heading = heading0 + last.heading_rad
         rear = (center[0] + last.x*math.cos(heading0) + last.z*math.sin(heading0),

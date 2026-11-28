@@ -23,6 +23,7 @@ STEERING_RATE_RAD_S = math.radians(120)  # VehicleController steeringRateDegrees
 HALF_WIDTH_M = .46
 HALF_LENGTH_M = 1.55
 REAR_AXLE_OFFSET_M = -.65
+BODY_FRONT_M = BODY_REAR_M = .9  # Root-relative Collider extents, as the Unity client measures them.
 DT_S = .1  # 10 Hz observation/command loop.
 MAX_ACCEL_MPS2 = 8.  # Unity: 2x1500 N·m / 0.15 m wheel on ~1.1 t is far higher; conservative.
 MAX_BRAKE_MPS2 = 6.
@@ -89,10 +90,12 @@ def outline(vehicle, step=.2):
     """Body rectangle perimeter (root-centred, half extents) in world X/Z."""
     points = []
     c, s = math.cos(vehicle.heading), math.sin(vehicle.heading)
-    for lateral, forward in ([(-HALF_WIDTH_M + k * step, HALF_LENGTH_M) for k in range(int(2 * HALF_WIDTH_M / step) + 1)] +
-                             [(-HALF_WIDTH_M + k * step, -HALF_LENGTH_M) for k in range(int(2 * HALF_WIDTH_M / step) + 1)] +
-                             [(HALF_WIDTH_M, -HALF_LENGTH_M + k * step) for k in range(int(2 * HALF_LENGTH_M / step) + 1)] +
-                             [(-HALF_WIDTH_M, -HALF_LENGTH_M + k * step) for k in range(int(2 * HALF_LENGTH_M / step) + 1)]):
+    # Same Collider extents the observation reports (root relative).
+    length = BODY_FRONT_M + BODY_REAR_M
+    for lateral, forward in ([(-HALF_WIDTH_M + k * step, BODY_FRONT_M) for k in range(int(2 * HALF_WIDTH_M / step) + 1)] +
+                             [(-HALF_WIDTH_M + k * step, -BODY_REAR_M) for k in range(int(2 * HALF_WIDTH_M / step) + 1)] +
+                             [(HALF_WIDTH_M, -BODY_REAR_M + k * step) for k in range(int(length / step) + 1)] +
+                             [(-HALF_WIDTH_M, -BODY_REAR_M + k * step) for k in range(int(length / step) + 1)]):
         points.append((vehicle.x + lateral * c + forward * s, vehicle.z - lateral * s + forward * c))
     return points
 
@@ -100,13 +103,17 @@ def outline(vehicle, step=.2):
 def lidar_hits(vehicle, max_range=15.):
     hits = []
     others = [point for body in BODIES if body is not vehicle for point in outline(body)]
-    for x, z in [*OBSTACLES, *others]:
+    # OBSTACLES entries are (x, z) or (x, z, entity_class); "static" stands for a
+    # low structure such as a kerb (protocol 5 class, smaller clearance).
+    for point in [*OBSTACLES, *others]:
+        x, z = point[:2]
         dx, dz = x - vehicle.x, z - vehicle.z
         if math.hypot(dx, dz) > max_range:
             continue
         h = vehicle.heading
         hits.append(dict(lateral_m=dx * math.cos(h) - dz * math.sin(h),
-                         forward_m=dx * math.sin(h) + dz * math.cos(h), entity_class="unknown"))
+                         forward_m=dx * math.sin(h) + dz * math.cos(h),
+                         entity_class=point[2] if len(point) > 2 else "unknown"))
     return hits
 
 
@@ -120,6 +127,7 @@ def observation(session, vehicle, tick, schema_version=5):
         tick=tick, x=vehicle.x + dx, z=vehicle.z + dz, heading_rad=vehicle.heading + dh, speed_mps=vehicle.speed,
         wheelbase_m=WHEELBASE_M, max_steering_rad=MAX_STEERING_RAD, half_width_m=HALF_WIDTH_M,
         rear_axle_offset_m=REAR_AXLE_OFFSET_M, half_length_m=HALF_LENGTH_M, sensor_valid=True,
+        body_front_m=BODY_FRONT_M, body_rear_m=BODY_REAR_M,
         sensor_age_s=0, obstacle_detection_enabled=True, rays=[],
         steering_angle_rad=vehicle.steering, steering_rate_rad_s=STEERING_RATE_RAD_S,
         lidar=dict(tick=tick, ray_count=2520, max_range_m=15, valid=True, hits=lidar_hits(vehicle)))

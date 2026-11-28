@@ -140,9 +140,12 @@ def n_point_arcs(*, x, z, heading, target_heading, road_half_width_m, forward_sp
             # body is still within the road); only moves that do not deepen the
             # intrusion are admitted, so the manoeuvre can back away from it.
             # A clipped polyline end is not a wall, but the road edge is: the
-            # body may never be (or move) beyond the lateral road edge.
+            # body may never move further beyond the lateral road edge. A body
+            # already past it (stopped across a junction mouth, where another
+            # strip continues) may only move back toward it; LiDAR sweep checks
+            # still guard what is really there.
             before, after = violation(samples[-1].x, samples[-1].z, theta0), violation(px, pz, theta)
-            if before[0] > margin or any(a > 0 and a >= b - 1e-6 for a, b in zip(after, before)):
+            if any(a > 0 and a >= b - 1e-6 for a, b in zip(after, before)):
                 break
             samples.append(TurnSample(px, pz, theta, direction, curvature))
             travelled += step
@@ -306,9 +309,13 @@ class TurnController:
         # noise cannot trigger a re-plan; only a real drift beyond the end does.
         best = min(getattr(self, 'longitudinal', longitudinal), longitudinal)
         self.longitudinal = best
-        if lateral > .15 or longitudinal > 1.5:
+        # A manoeuvre that starts with the body past the road edge (planned to
+        # move back in, see n_point_arcs) fails only when it drifts further out.
+        inward = min(getattr(self, 'lateral', lateral), lateral)
+        self.lateral = inward
+        if (lateral > .15 and lateral > inward + .15) or longitudinal > 1.5:
             return self.brake('Turn body outside authored corridor', failed=True)
-        if lateral > 0 or (longitudinal > 0 and longitudinal > best + .15):
+        if (lateral > 0 and lateral > inward + .05) or (longitudinal > 0 and longitudinal > best + .15):
             # At the road edge (tracking drift, e.g. tyre slip), or moving further
             # past a strip end (bends/junction mouths/clipped ends, not walls):
             # stop and re-plan arcs that move away from it.

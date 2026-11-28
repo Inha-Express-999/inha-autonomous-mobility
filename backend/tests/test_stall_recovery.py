@@ -347,3 +347,105 @@ def test_failed_recovery_backs_off_instead_of_starving_the_session():
         physical.observation("V01", token, ss.observation(session, car, tick))
         vehicle.status, vehicle.recoverable = "OFF_ROUTE", True
     assert 3 <= len(calls) <= 7  # 1, 2, 4, 8, 16 s ... not 40 attempts.
+
+
+def test_battery_reserve_sends_the_vehicle_home_to_charge_instead_of_stopping():
+    # Unity all-routes run: every vehicle stopped on the road at the 15 % reserve
+    # and could not even drive to its charger (OFF_ROUTE on every movement).
+    session = DemoSession()
+    clock = ss.Clock()
+    session.physical.clock = clock
+    token = session.physical.connect("V01")
+    car = ss.home_pose(session, "V01")
+    physical, dispatcher = session.physical, session.physical_dispatch
+    physical.observation("V01", token, ss.observation(session, car, 1))
+    physical.mission("V01", AutoMission(run_id=session.run_id, command_id="far", stop_id="library_road_candidate",
+                                        driving_profile="campus_lidar", cruise_speed_kmh=18))
+    policy = session.service.battery_policy
+    session.service.batteries["V01"].remaining_wh = policy.reserve_wh + 5  # ~14 m of driving left above reserve
+    statuses, tick = set(), 1
+    while clock.t < 900:
+        tick += 1
+        clock.t += .1
+        response = physical.observation("V01", token, ss.observation(session, car, tick))
+        dispatcher._energy_step(clock())
+        statuses.add(response["status"])
+        car.step(response)
+        vehicle = physical.vehicles["V01"]
+        if vehicle.status == "ARRIVED" and vehicle.active_command.stop_id == "home:V01" and abs(car.speed) < .05:
+            break
+    assert physical.vehicles["V01"].active_command.stop_id == "home:V01"
+    assert physical.vehicles["V01"].status == "ARRIVED", physical.vehicles["V01"].reason
+    assert "battery" not in physical.vehicles["V01"].reason.lower() or "returning" in physical.vehicles["V01"].reason
+    for _ in range(5):
+        clock.t += .1
+        tick += 1
+        physical.observation("V01", token, ss.observation(session, car, tick))
+        dispatcher._energy_step(clock())
+    assert "V01" in dispatcher.charging  # Charging at home.
+
+
+def test_direct_mission_is_refused_when_the_battery_cannot_return_home():
+    # Unity all-routes run: V02 accepted a long leg, then ran flat 9 m short of
+    # its charger. A direct mission now needs energy for Stop + home + reserve.
+    session = DemoSession()
+    clock = ss.Clock()
+    session.physical.clock = clock
+    token = session.physical.connect("V02")
+    session.physical.observation("V02", token, ss.observation(session, ss.home_pose(session, "V02"), 1))
+    policy = session.service.battery_policy
+    far = AutoMission(run_id=session.run_id, command_id="far", stop_id="dorm_3_road_candidate",
+                      driving_profile="campus_lidar", cruise_speed_kmh=18)
+    session.service.batteries["V02"].remaining_wh = policy.reserve_wh + 100
+    with pytest.raises(ValueError, match="WAITING_PHYSICAL_BATTERY"):
+        session.physical_dispatch.mission_energy_check("V02", far)
+    session.physical_dispatch.mission_energy_check("V02", far.model_copy(update=dict(stop_id="home:V02")))
+    session.service.batteries["V02"].remaining_wh = policy.capacity_wh
+    session.physical_dispatch.mission_energy_check("V02", far)  # Full battery: allowed.
+
+
+def _line(a, b, kind, step=.05):
+    count = max(1, int(math.dist(a, b) / step))
+    return [(a[0] + (b[0] - a[0]) * k / count, a[1] + (b[1] - a[1]) * k / count, kind) for k in range(count + 1)]
+
+
+# Returns from a Unity LiDAR frame of V03 stuck mid-turn at the dorm 3 corner:
+# a 0.19 m kerb ~1 m behind the real rear bumper, other low edges, and the
+# guesthouse wall 5 m ahead-right (unknown class, full clearance).
+DORM3_CORNER = (_line((567.69, -375.14), (568.17, -375.72), "static") +
+                _line((569.38, -376.30), (569.40, -376.45), "static") +
+                _line((567.41, -373.79), (567.51, -373.83), "static") +
+                _line((568.30, -371.05), (568.49, -371.15), "unknown") +
+                _line((556.99, -388.67), (560.85, -375.95), "unknown", .2) +
+                _line((560.85, -375.95), (553.34, -372.94), "unknown", .2))
+
+
+def test_vehicle_stopped_across_a_corner_with_a_kerb_behind_turns_out():
+    # Unity all-routes run: V03 stood 35 min at the dorm 3 corner. The symmetric
+    # rear-axle footprint put its "rear" 1.3 m behind the real bumper, so the
+    # kerb read as contact and every manoeuvre sweep was blocked; the turn-hold
+    # recovery gave up at 12 m reverse, and fresh missions were refused because
+    # the body was across the road strip (no realignment was tried).
+    ss.OBSTACLES[:] = DORM3_CORNER
+    clock = ss.Clock()
+    session = DemoSession()
+    session.physical.clock = clock
+    token = session.physical.connect("V03")
+    car = ss.KinematicVehicle(566.4733, -376.7043, -2.600667715)
+    result, _ = ss.run_leg(session, clock, "V03", token, car, 1, "biryong_plaza_road_candidate", max_s=400)
+    assert result.outcome == "ARRIVED" and result.longest_stop_s < STALL_LIMIT_S, result
+
+
+def test_manoeuvre_sweep_uses_the_measured_body_not_the_symmetric_bound():
+    from types import SimpleNamespace
+    from campus_sim.physical_lidar import manoeuvre_blocked
+    from campus_sim.turnaround import TurnSample
+    ego = SimpleNamespace(x=0., z=0., heading_rad=0., half_width_m=.46, half_length_m=1.55, rear_axle_offset_m=-.65,
+                          body_front_m=.9, body_rear_m=.9,
+                          lidar=SimpleNamespace(valid=True, hits=[SimpleNamespace(lateral_m=0., forward_m=-1.9,
+                                                                                  entity_class="static")]))
+    forward = [TurnSample(0., .05 * k, 0., 1, 0.) for k in range(40)]
+    backward = [TurnSample(0., -.05 * k, 0., -1, 0.) for k in range(40)]
+    centre = (0., -.65)  # Rear axle.
+    assert not manoeuvre_blocked(ego, SimpleNamespace(arcs=[forward]), centre, 0.)
+    assert manoeuvre_blocked(ego, SimpleNamespace(arcs=[backward]), centre, 0.)  # 1 m to the kerb, 2 m reverse.

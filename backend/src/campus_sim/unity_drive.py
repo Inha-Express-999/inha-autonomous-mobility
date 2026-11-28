@@ -279,6 +279,8 @@ class PhysicalVehicle:
     yield_until: float = 0.
     yield_backoffs: int = 0
     passing: str | None = None  # Parked fleet vehicle currently being passed.
+    turn_wait_since: float | None = None  # Holding short of a Stop where a fleet vehicle is turning.
+    charge_return: bool = False  # Battery reserve reached: stop, then drive home to charge.
     pass_target: str | None = None  # Backed off to pass this parked vehicle next.
 
 
@@ -417,7 +419,12 @@ class UnityDriveSession:
         the live ego and ownership state remain untouched under the session lock.
         """
         live = self.vehicles[vehicle_id]
-        predicted = replace(live, ego=origin or live.ego, last_command_id=None, turn=None)
+        ego = live.ego
+        if origin is not None and origin is not live.ego:
+            # The latest scan was taken at the measured pose; around a predicted
+            # pose it would place obstacles wrongly and block valid manoeuvres.
+            ego = origin.model_copy(update=dict(lidar=None)) if getattr(origin, "lidar", None) is not None else origin
+        predicted = replace(live, ego=ego, last_command_id=None, turn=None)
         self.vehicles[vehicle_id] = predicted
         try:
             self.mission(vehicle_id, command, _preview=True)
@@ -431,6 +438,9 @@ class UnityDriveSession:
         self.session.clock.paused = False
 
     def mission(self, vehicle_id, command: AutoMission, *, _allow_turn=True, _preview=False, _depth=0):
+        vehicle = self.vehicles.get(vehicle_id)
+        if not _preview and vehicle is not None and "~" not in command.command_id:
+            vehicle.turn_min_reverse_m = 0.  # Recovery re-plans carry "~"; a new mission starts fresh.
         result = self._plan_mission(vehicle_id, command, _allow_turn=_allow_turn, _preview=_preview, _depth=_depth)
         if not _preview:
             vehicle = self.vehicles[vehicle_id]
@@ -480,7 +490,8 @@ class UnityDriveSession:
             turned = False
             if _allow_turn:
                 from campus_sim.physical_turn import prepare_turn
-                turned = prepare_turn(self, vehicle_id, command)
+                from campus_sim.physical_turn import prepare_realign
+                turned = prepare_turn(self, vehicle_id, command) or prepare_realign(self, vehicle_id, command)
                 if turned:
                     vehicle.pending_command = None
                     if not _preview:
@@ -661,6 +672,8 @@ class UnityDriveSession:
         response = self._observe(vehicle_id, token, ego)
         vehicle = self.vehicles[vehicle_id]
         now = self.clock()
+        if vehicle.charge_return and self._return_to_charge(vehicle_id, vehicle, ego, response, now):
+            return response
         if not vehicle.route_unity or vehicle.status == "ARRIVED" or self.session.clock.paused:
             vehicle.stationary_since = vehicle.creep_since = None
             vehicle.creep_boost_mps = 0.
@@ -676,6 +689,16 @@ class UnityDriveSession:
         recover = None
         arbitration = self._arbitrate(vehicle_id, vehicle, ego, response, now)
         if arbitration in {"hold", "backing"}:
+            return response
+        turning = self._turning_at_goal(vehicle_id, vehicle, ego, now)
+        if turning:
+            # Dead-end Stops are also turning areas: entering one while another
+            # vehicle turns there boxes it in. Hold short until it has turned.
+            reason = f"Waiting for {turning} to finish turning at the Stop"
+            vehicle.reason, vehicle.status = reason, "YIELDING"
+            vehicle.stationary_since = vehicle.lidar_hold_since = vehicle.standoff_since = None
+            response.update(target_speed_kmh=0., steering_angle_rad=0., emergency_stop=True,
+                            status="YIELDING", reason=reason)
             return response
         if self._pass_parked(vehicle_id, vehicle, ego, now, response["reason"].startswith("LiDAR")):
             response.update(target_speed_kmh=0., steering_angle_rad=0., emergency_stop=True,
@@ -714,8 +737,11 @@ class UnityDriveSession:
             strategy = None if fresh else "reverse"
             recover = "route blocked by LiDAR returns %.0f s" % (now - vehicle.lidar_hold_since)
         elif (vehicle.turn_hold_since is not None and now - vehicle.turn_hold_since >= self.blocked_reroute_s
-              and now - vehicle.recover_at_s >= 3. and vehicle.turn_min_reverse_m < 12.):
-            # The turn sweep meets a return: back away further before turning.
+              and now - vehicle.recover_at_s >= min(30., max(3., 2. ** vehicle.recover_failures))):
+            # The turn sweep meets a return: re-plan the manoeuvre from the
+            # measured pose; candidates whose sweep meets a current return are
+            # skipped (forward-first when the rear is blocked, a longer reverse
+            # first when the front is). Never stops trying (backed off).
             vehicle.turn_min_reverse_m = min(12., vehicle.turn_min_reverse_m + 3.)
             vehicle.turn = None
             vehicle.turn_hold_since = None
@@ -874,6 +900,49 @@ class UnityDriveSession:
                     (other.status in {"ARRIVED", "PARKED"} or not other.route_unity)):
                 return other_id
         return None
+
+    def _turning_at_goal(self, vehicle_id, vehicle, ego, now):
+        """A fleet vehicle manoeuvring at this vehicle's goal while it approaches.
+
+        Bounded by ``yield_timeout_s`` so a manoeuvre that never ends cannot hold
+        this vehicle forever (LiDAR still decides what is safe afterwards).
+        """
+        if vehicle.turn is not None or vehicle.pending_command is not None or len(vehicle.route_unity) < 2:
+            vehicle.turn_wait_since = None
+            return None
+        remaining = route_length_of(vehicle.route_unity) - vehicle.progress_m
+        if remaining <= self.occupied_stop_reach_m:
+            goal = vehicle.route_unity[-1]
+            for other_id, other, _ in self._fleet_peers(vehicle_id, ego, remaining + 12.):
+                if other.turn is not None and math.dist((other.ego.x, other.ego.z), goal) <= 8.:
+                    vehicle.turn_wait_since = vehicle.turn_wait_since or now
+                    return other_id if now - vehicle.turn_wait_since <= self.yield_timeout_s else None
+        vehicle.turn_wait_since = None
+        return None
+
+    def _return_to_charge(self, vehicle_id, vehicle, ego, response, now):
+        """Battery reserve: brake to a stop, then replace the mission with home."""
+        command = vehicle.active_command
+        if command is not None and command.stop_id == "home:" + vehicle_id:
+            vehicle.charge_return = False
+            return False
+        reason = "Battery reserve reached: returning home to charge"
+        if abs(ego.speed_mps) < .2 and now - vehicle.recover_at_s >= min(30., 2. ** vehicle.recover_failures):
+            vehicle.recover_at_s = now
+            home = AutoMission(run_id=self.run_id, command_id=uuid4().hex, stop_id="home:" + vehicle_id,
+                               driving_profile=command.driving_profile if command else "campus_lidar",
+                               cruise_speed_kmh=command.cruise_speed_kmh if command else 18)
+            try:
+                self.mission(vehicle_id, home)
+            except ValueError as error:
+                vehicle.recover_failures += 1
+                reason += f" ({error})"
+            else:
+                vehicle.charge_return, vehicle.recover_failures = False, 0
+        vehicle.reason, vehicle.status = reason, "YIELDING" if vehicle.charge_return else vehicle.status
+        response.update(target_speed_kmh=0., steering_angle_rad=0., emergency_stop=True,
+                        status=vehicle.status, reason=reason)
+        return True
 
     def _fleet_peers(self, vehicle_id, ego, radius):
         now = self.clock()
