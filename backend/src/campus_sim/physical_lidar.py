@@ -37,10 +37,18 @@ def clearance_margin(hit):
     return .2 if hit.entity_class == "static" else .8
 
 
-def turn_sweep_blocked(turn, ego, world, margin):
-    """Whether a world point meets the remaining swept body of the current turn arc.
+# Body-to-return gap below which a planned manoeuvre never moves (any class).
+CONTACT_MARGIN_M = .2
 
-    Returns None when the turn exposes no planned arcs (caller stays conservative).
+
+def turn_sweep_blocked(turn, ego, world, margin):
+    """Whether the remaining swept body of the current manoeuvre arc meets a return.
+
+    ``margin`` (class clearance, at least CONTACT_MARGIN_M) applies to motion
+    that brings the body closer to the return. A manoeuvre may still move
+    parallel to or away from a return already inside that margin (e.g. backing
+    away from a vehicle alongside), never into contact. Returns None when the turn exposes no
+    planned arcs (caller stays conservative).
     """
     controller = getattr(turn, "controller", None)
     center, heading = getattr(turn, "center", None), getattr(turn, "heading", None)
@@ -52,16 +60,54 @@ def turn_sweep_blocked(turn, ego, world, margin):
         return False
     dx, dz = world[0] - center[0], world[1] - center[1]
     px, pz = dx*cos(heading) - dz*sin(heading), dx*sin(heading) + dz*cos(heading)
-    half_width = ego.half_width_m + margin
-    half_length = ego.half_length_m + margin
-    reach = hypot(half_width, half_length)
+    # Samples are rear-axle poses. Use the measured Collider extents (root
+    # relative) when the client sends them: the symmetric half_length bound
+    # puts the "rear" 1.3 m behind the real bumper, so a kerb just behind the
+    # car read as contact and no motion at all was admitted.
+    front = rear = ego.half_length_m
+    if getattr(ego, "body_front_m", None) is not None and getattr(ego, "body_rear_m", None) is not None:
+        front, rear = ego.body_front_m - ego.rear_axle_offset_m, ego.body_rear_m + ego.rear_axle_offset_m
+    reach = hypot(ego.half_width_m + margin, max(front, rear) + margin)
+    current = None
     for sample in arcs[index][max(0, getattr(controller, "sample_index", 0) - 2):]:
         rx, rz = px - sample.x, pz - sample.z
-        if abs(rx) > reach or abs(rz) > reach:
+        if current is not None and (abs(rx) > reach or abs(rz) > reach):
             continue
         c, s_ = cos(sample.heading_rad), sin(sample.heading_rad)
-        if abs(rx*c - rz*s_) <= half_width and abs(rx*s_ + rz*c) <= half_length:
+        along = rx*s_ + rz*c
+        gap = max(abs(rx*c - rz*s_) - ego.half_width_m, along - front, -along - rear)
+        if current is None:
+            current = gap
+        if gap <= .02 or (gap <= max(margin, CONTACT_MARGIN_M) and gap < current - .02):
             return True
+    return False
+
+
+def manoeuvre_blocked(ego, controller, center, heading):
+    """Whether a planned manoeuvre's swept body meets a return in the latest scan.
+
+    Applied before adopting a turn, realignment or reverse-out so recovery
+    picks a manoeuvre the vehicle's own LiDAR already shows as free (e.g.
+    forward-first when a kerb is right behind the bumper) instead of one that
+    the running sweep check would stop at once. Every arc is checked with the
+    same rule as ``turn_sweep_blocked``. No frame (or an invalid one) blocks
+    nothing here; the running check still stops the vehicle.
+    """
+    frame = getattr(ego, "lidar", None)
+    arcs = getattr(controller, "arcs", None)
+    if frame is None or not getattr(frame, "valid", False) or not arcs:
+        return False
+    from types import SimpleNamespace
+    hits = obstacle_hits(frame)
+    for index in range(len(arcs)):
+        probe = SimpleNamespace(controller=SimpleNamespace(arcs=arcs, arc_index=index, sample_index=0),
+                                center=center, heading=heading)
+        for hit in hits:
+            x, y = hit.lateral_m, hit.forward_m
+            world = (ego.x + x*cos(ego.heading_rad) + y*sin(ego.heading_rad),
+                     ego.z - x*sin(ego.heading_rad) + y*cos(ego.heading_rad))
+            if turn_sweep_blocked(probe, ego, world, clearance_margin(hit)):
+                return True
     return False
 
 
@@ -128,9 +174,12 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now):
         front_distance = y - body_front
         rear_distance = -y - body_rear
         near_body = abs(x) <= width and -body_rear - .5 <= y <= body_front + .5
+        if vehicle.turn is not None and getattr(getattr(vehicle.turn, "controller", None), "arcs", None):
+            near_body = False  # The planned manoeuvre's swept-body check decides (below).
         world = (ego.x + x*cos(ego.heading_rad) + y*sin(ego.heading_rad),
                  ego.z - x*sin(ego.heading_rad) + y*cos(ego.heading_rad))
         turn_risk = False
+        swept = None
         if vehicle.turn is not None:
             swept = turn_sweep_blocked(vehicle.turn, ego, world, kind_margin)
             turn_risk = (hypot(x, y) <= max(body_front, body_rear) + stopping + kind_margin) if swept is None else swept
@@ -140,6 +189,15 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now):
         # A straight constant-relative-velocity TTC is an advisory lower-level check.
         # Dynamic motion is unknown; the expanded envelope never claims prediction.
         ttc = crossing_ttc((x, y), (0., -ego.speed_mps), max(body_front, body_rear) + kind_margin)             if not follows_route or not in_forward_sweep else float("inf")
+        if swept is not None:
+            # A planned turn arc is checked by its whole swept body (every
+            # direction, with margin); the isotropic keep-out would forbid
+            # backing away from a return just ahead of the bumper.
+            ttc = float("inf")
+        if swept is not None:
+            # A planned manoeuvre (turn, realignment, back-off) is judged by its
+            # own swept body; straight forward/reverse sweeps do not describe it.
+            in_forward_sweep = in_reverse_sweep = False
         if near_body or turn_risk or ((in_forward_sweep or in_reverse_sweep) and (distance <= stopping or ttc <= 2.)):
             risk = True
             break

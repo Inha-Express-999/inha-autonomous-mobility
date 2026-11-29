@@ -47,7 +47,7 @@ def create_app(service: MobilityService | None = None) -> FastAPI:
             with suppress(asyncio.CancelledError):
                 await task
 
-    app = FastAPI(title="Inha Mobil API", version="0.6.1.0", lifespan=lifespan)
+    app = FastAPI(title="Inha Mobil API", version="0.6.7.0", lifespan=lifespan)
     app.state.service = service or MobilityService.from_osm_map()
     app.state.demo = None
     app.state.demo_lock = RLock()
@@ -92,6 +92,7 @@ def create_app(service: MobilityService | None = None) -> FastAPI:
             with session.lock:
                 if session.physical_dispatch.busy(vehicle_id):
                     raise ValueError("Vehicle is reserved for an observed transport request")
+                session.physical_dispatch.mission_energy_check(vehicle_id, command)
                 return session.physical.mission(vehicle_id, command)
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error

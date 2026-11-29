@@ -75,8 +75,10 @@ class PhysicalDispatcher:
                 battery.remaining_wh-=used;battery.consumed_wh+=used
                 if job:job.consumed_wh+=used
                 self._stop_charge(identifier,interrupted=True)
-                if battery.remaining_wh<=policy.reserve_wh:
-                    vehicle.status='OFF_ROUTE';vehicle.reason='Physical model battery reserve reached'
+                if battery.remaining_wh<=0:
+                    vehicle.status='OFF_ROUTE';vehicle.reason='Physical model battery depleted'
+                elif battery.remaining_wh<=policy.reserve_wh:
+                    self._battery_reserve(identifier,vehicle,job)
                 continue
             home=s.physical.coordinates.to_unity(*service.graph.nodes[service.home_nodes[identifier]])
             at_home=vehicle.status in {'PARKED','ARRIVED'} and math.dist(position,home)<=4 and abs(ego.speed_mps)<.05
@@ -93,6 +95,56 @@ class PhysicalDispatcher:
             gain=min(policy.capacity_wh-battery.remaining_wh,dt*policy.charging_power_w/3600)
             battery.remaining_wh+=gain;battery.charged_wh+=gain
             if battery.remaining_wh>=policy.capacity_wh:self._stop_charge(identifier)
+
+    def _battery_reserve(self, identifier, vehicle, job):
+        """Reserve reached while operating: stop taking work and go charge.
+
+        The reserve exists to reach the charger, so the vehicle keeps driving
+        instead of stopping on the road. A passenger already on board (or a
+        return already under way) continues; a pickup not yet served goes back
+        to the queue (reassignment before boarding, AGENTS §4) and the vehicle
+        is sent home. Only an empty battery stops it (see _energy_step).
+        """
+        service=self.session.service
+        if job and job.phase in {'TO_DROPOFF','DROPOFF_SERVICE','RETURN_PENDING','RETURNING'}:
+            return
+        if job and job.phase in {'TO_PICKUP','PICKUP_SERVICE'}:
+            request=service.requests[job.request_id]
+            request.status=RequestStatus.QUEUED;request.vehicle_id=None;request.eta_s=None
+            self._event(job,'REQUEUED_BATTERY_RESERVE')
+            self.jobs.pop(job.request_id,None)
+            service.waiting_reasons[request.id]='REQUEUED_BATTERY_RESERVE'
+            self.retry_at=0.
+        command=getattr(vehicle,'active_command',None)
+        if command is None or command.stop_id!='home:'+identifier:
+            vehicle.charge_return=True
+
+    def mission_energy_check(self, vehicle_id, command):
+        """Refuse a direct mission that cannot reach its Stop and then home with reserve.
+
+        Same planning allowance as the dispatcher's request estimate (route
+        metres at Wh/m plus auxiliary power at manoeuvring speed). A mission to
+        the vehicle's own home is always allowed: the reserve exists for it.
+        """
+        service = self.session.service
+        policy = service.battery_policy
+        if policy is None or command.stop_id == 'home:' + vehicle_id:
+            return
+        physical = self.session.physical
+        energy, pose = 0., physical.vehicles[vehicle_id].ego
+        for stop in (command.stop_id, 'home:' + vehicle_id):
+            plan = physical.preview_mission(vehicle_id, command.model_copy(update=dict(stop_id=stop)), origin=pose)
+            points = plan.route_unity
+            length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
+            if plan.turn:
+                length += sum(sum(math.hypot(b.x-a.x, b.z-a.z) for a, b in zip(arc, arc[1:]))
+                              for arc in plan.turn.controller.arcs)
+            energy += length*policy.wh_per_m + policy.auxiliary_power_w*(length/.55+6)/3600
+            if len(points) > 1:
+                a, b = points[-2:]
+                pose = pose.model_copy(update=dict(x=b[0], z=b[1], speed_mps=0., heading_rad=math.atan2(b[0]-a[0], b[1]-a[1])))
+        if energy + policy.reserve_wh > service.batteries[vehicle_id].remaining_wh:
+            raise ValueError(f"WAITING_PHYSICAL_BATTERY: needs {energy:.0f} Wh + reserve to reach the Stop and return home")
 
     def busy(self, vehicle_id):
         return any(j.vehicle_id==vehicle_id and not j.returned for j in self.jobs.values())

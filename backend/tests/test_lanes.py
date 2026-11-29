@@ -134,7 +134,14 @@ def test_unknown_road_width_and_oversize_vehicle_are_excluded_instead_of_penaliz
     session = DemoSession()
     profiles = session.physical.lanes
     missing = [e for e in session.service.graph.edges if e.id not in profiles.by_edge]
-    assert len(missing) == 2 and not any(profiles.feasible(e, .4) for e in missing)
+    # The dorm 1 way now takes its width from the restored extension export
+    # (fallback source only); an edge without any authored width stays excluded.
+    assert not missing
+    dorm = [e for e in session.service.graph.edges if e.key.startswith("1390060991:")]
+    assert dorm and all(profiles.by_edge[e.id]["width_source"] == "Assets/CampusSim/Data/road_extensions.json" for e in dorm)
+    removed = profiles.by_edge.pop(dorm[0].id)
+    assert not profiles.feasible(dorm[0], .4)
+    profiles.by_edge[dorm[0].id] = removed
     current = next(e for e in session.service.graph.edges if e.key == "481241692:0:0:1:r")
     assert profiles.feasible(current, .4) and not profiles.feasible(current, 2)
     token = session.physical.connect("V01")

@@ -62,12 +62,50 @@ def test_selected_energy_feasible_vehicle_interrupts_physical_charging():
     assert s.physical_dispatch.charges[-1].interrupted
 
 
-def test_reserve_stops_driving_but_low_home_battery_can_charge():
+def test_reserve_sends_driving_vehicle_to_charge_and_low_home_battery_can_charge():
     s,p,token,wall=setup();v=park_home(s,p);b=s.service.batteries['V01']
     b.remaining_wh=s.service.battery_policy.reserve_wh-.1
     s.physical_dispatch._energy_step(0.);tick(s,p,wall)
     assert v.status=='PARKED' and 'V01' in s.physical_dispatch.charging
     # Fast charging can already lift SOC above reserve; isolate the driving boundary.
+    # The reserve is for reaching the charger (AGENTS §5): no stop on the road.
     b.remaining_wh=s.service.battery_policy.reserve_wh-.1
     v.status='DRIVING';tick(s,p,wall,speed_mps=1.)
-    assert v.status=='OFF_ROUTE' and 'V01' not in s.physical_dispatch.charging
+    assert v.status!='OFF_ROUTE' and v.charge_return and 'V01' not in s.physical_dispatch.charging
+    # Only an empty battery stops the vehicle.
+    b.remaining_wh=0.
+    v.status='DRIVING';tick(s,p,wall,speed_mps=1.)
+    assert v.status=='OFF_ROUTE' and 'depleted' in v.reason
+
+
+
+def test_preview_from_a_predicted_pose_ignores_the_scan_taken_at_the_measured_pose():
+    """Unity: missions from anniversary_60/hitech to inha_station were refused.
+
+    The energy check previews the return home from the predicted inha_station
+    pose. Laying the scan taken at anniversary_60 around that pose blocked
+    the turn needed there, so the whole mission was rejected as unroutable.
+    """
+    from campus_sim import stall_sim as ss
+    from campus_sim.unity_drive import AutoMission
+    from campus_sim.web_demo import DemoSession
+    session = DemoSession(); session.physical.clock = ss.Clock()
+    physical = session.physical
+    token = physical.connect('V01')
+    physical.observation('V01', token, ss.observation(session, ss.KinematicVehicle(23.5563, -19.5280, 0.51875), 1))
+    measured = physical.vehicles['V01'].ego
+    assert measured.lidar is not None and measured.lidar.valid
+    seen, plan = [], physical.mission
+
+    def record(vehicle_id, command, **kwargs):
+        if kwargs.get('_allow_turn', True):  # Nested onward previews never consult LiDAR.
+            seen.append(physical.vehicles[vehicle_id].ego)
+        return plan(vehicle_id, command, **kwargs)
+
+    physical.mission = record
+    command = AutoMission(run_id=session.run_id, command_id='energy', stop_id='inha_station_road_candidate',
+                          driving_profile='campus_lidar', cruise_speed_kmh=18)
+    session.physical_dispatch.mission_energy_check('V01', command)
+    assert seen[0] is measured  # The Stop leg starts at the measured pose with its own scan.
+    assert seen[1].lidar is None and (seen[1].x, seen[1].z) != (measured.x, measured.z)  # Return leg.
+    assert physical.vehicles['V01'].ego is measured
