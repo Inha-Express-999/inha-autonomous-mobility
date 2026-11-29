@@ -16,6 +16,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from campus_sim.map_coordinates import MapCoordinates, projection
+from campus_sim.crowd_routing import choose_route, plan_with_crowd
 from campus_sim.planning import AStarPlanner, DijkstraPlanner, NoPath, RoadGraph, CostSnapshot
 from campus_sim.lanes import LaneProfiles, lane_path, directed_lane_route, shift, unit
 
@@ -256,6 +257,7 @@ class PhysicalVehicle:
     lidar_environment: tuple | None = None
     lidar_rrt_status: str = "NOT_REQUESTED"
     lidar_rrt_at_s: float = -10.
+    route_crowd: dict | None = None
 
 
 class UnityDriveSession:
@@ -355,6 +357,8 @@ class UnityDriveSession:
         edges_by_id = {e.id: e for e in graph.edges}
         costs = CostSnapshot(service.costs.id + "-lanes", graph.map_version,
                              {identifier: service.costs.costs_s[identifier] for identifier in edges_by_id}) if using_lanes else service.costs
+        # Crowd prior route costs (AGENTS §6/§8). Prior only; never Unity pedestrian Ground Truth.
+        crowd = service.crowd_view(service._time_s)
         # Start on an actual directed edge, preserving the remaining polyline.
         candidates = []
         for edge in graph.edges:
@@ -372,19 +376,28 @@ class UnityDriveSession:
                 heading = math.atan2(b[0] - a[0], b[1] - a[1])
                 if distance > 2 or math.cos(heading - vehicle.ego.heading_rad) < .5:
                     continue
+                decision = None
                 if using_lanes:
-                    following = directed_lane_route(graph, costs, edge, goal, self.lanes, self.coordinates,
-                                                    vehicle.ego.wheelbase_m / math.tan(vehicle.ego.max_steering_rad),
-                                                    algorithm=service.route_algorithm)
+                    radius = vehicle.ego.wheelbase_m / math.tan(vehicle.ego.max_steering_rad)
+
+                    def lane_search(snapshot, excluded, edge=edge, radius=radius):
+                        return directed_lane_route(graph, snapshot, edge, goal, self.lanes, self.coordinates,
+                                                   radius, algorithm=service.route_algorithm, excluded=excluded)
+                    if crowd is None:
+                        following = lane_search(costs, frozenset())
+                    else:
+                        following, decision = choose_route(crowd, lane_search, lambda r: tuple(e.id for e in r))
                     if following is None:
                         continue
                     route_length = sum(e.length_m for e in following)
                     continuation = [self.coordinates.to_unity(*p) for e in following for p in e.polyline[1:]]
                 else:
                     planner = AStarPlanner() if service.route_algorithm == "astar" else DijkstraPlanner()
-                    route = planner.search(graph, edge.v, goal, costs)
+                    route = (planner.search(graph, edge.v, goal, costs) if crowd is None
+                             else plan_with_crowd(planner, graph, edge.v, goal, crowd))
                     if isinstance(route, NoPath):
                         continue
+                    decision = route.crowd
                     following = [edges_by_id[identifier] for identifier in route.edge_ids]
                     route_length = route.length_m
                     continuation = [self.coordinates.to_unity(*p) for p in route.polyline[1:]]
@@ -400,7 +413,7 @@ class UnityDriveSession:
                     except ValueError:
                         continue
                 candidates.append((distance, sum(math.dist(x, y) for x, y in zip(remainder, remainder[1:])) + route_length,
-                                   route_points, lane_edges))
+                                   route_points, lane_edges, decision))
         if not candidates:
             if _allow_turn:
                 from campus_sim.physical_turn import prepare_turn
@@ -409,7 +422,8 @@ class UnityDriveSession:
                         self._resume_clock()
                     return self.describe(vehicle_id)
             raise ValueError("No aligned road within 2m, or no directed route; vehicle retained in place")
-        _, _, points, lane_edges = min(candidates, key=lambda c: (round(c[0], 3), c[1]))
+        _, _, points, lane_edges, decision = min(candidates, key=lambda c: (round(c[0], 3), c[1]))
+        vehicle.route_crowd = decision
         vehicle.route_unity = [p for i, p in enumerate(points) if i == 0 or math.dist(p, points[i - 1]) > .001]
         vehicle.route_xy = [self.coordinates.from_unity(*p) for p in vehicle.route_unity]
         vehicle.goal_unity = vehicle.route_unity[-1]
@@ -610,4 +624,5 @@ class UnityDriveSession:
                     goal_unity=dict(x=v.goal_unity[0], y=0., z=v.goal_unity[1]) if v.goal_unity else None,
                     lane_ids=v.lane_ids, lane_width_m=v.lane_width_m, lane_error_m=v.lane_error_m,
                     lane_profile_hash=self.lanes.hash if v.lane_ids else None,
-                    lane_model="right_hand_authored_simulation" if v.lane_ids else "legacy_centerline")
+                    lane_model="right_hand_authored_simulation" if v.lane_ids else "legacy_centerline",
+                    route_crowd=v.route_crowd)

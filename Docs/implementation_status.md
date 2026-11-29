@@ -1,6 +1,8 @@
 # 구현 현황
 
-프로젝트 VERSION: 0.6.0.0 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
+프로젝트 VERSION: 0.6.1.0 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
+
+2026-11-29 · 0.6.1.0 혼잡 예상의 경로 비용 반영(IMPLEMENTED, Unity 미검증): 시간대 prior의 CAUTION/AVOID 도로를 전역 경로 비용에 넣었다. 구역 안 길이는 합성 저속(2.5 m/s)으로 통과 시간을 더하고, AVOID는 §8대로 제외 우회를 찾아 `max(90초, 기준×0.3)` 이내면 우회(`CROWD_AVOIDANCE`), 아니면 선택 패널티를 넣은 저속 통과(`CROWD_SLOW_PASSAGE`)로 고른다. 가상 배차 왕복·Unity 물리 차선 경로·회차 비교·A*/Dijkstra 비교에 같은 비용을 쓰며 웹에 "혼잡 반영" 켜기/끄기와 차량 카드 사유를 추가했다. 차량 제어 속도(CAUTION 감속)·센서 관측 혼잡·운행 중 재계획(A* Full Replan/D* Lite)은 없다. `pytest backend/tests` 525 passed·5 xfailed·기존 2 failed. 상세는 `CROWD_PRIOR.md`.
 
 2026-11-17 · 0.6.0.0 main 병합(IMPLEMENTED, Unity 미검증): 0.5.15.0 병합 브랜치(모바일 배정 차량 자동 포커스 + PC 기본/전체 보기)를 main에 병합하고 사용자 요청으로 프로젝트 버전을 0.6.0.0으로 올렸다. 통신 schema·map_version은 그대로다. Unity 재컴파일·PlayMode·화면 확인은 실행하지 않았다.
 
@@ -151,7 +153,7 @@
 | 지도 조사·표현 | PARTIAL | OSM/DSM 조사 자료, 기존 Unity 캠퍼스 장면 및 근사 Terrain/건물 표현이 있다. 서비스용 그래프/Stop 또는 통행·접근성 승인은 아니다. 개별 상태는 [지도 계획](MapResearch/PLAN.md)을 따른다. |
 | M1 단일 차량 수직 흐름 | PARTIAL (실제 형상·가상 시간 실행) | 자체 Dijkstra/A*, 방향/평행 edge와 geometry 복원, FIFO·용량·Stop 접근성·세 구간 경로 확인, 픽업→시간상 완료→복귀 후 재배차. 정적 100 합성 OD를 Floyd–Warshall 기준과 대조했다. 웹 A* 왕복/196 OD 비교와 187개 노드 토글을 추가했다. 승인된 실제 운송 지도, 승하차 시간/도착 판정, Unity 주행은 없어 T01/T03 전체 통과가 아니다. 합성 배터리 소모·예비량·충전과 3대 차량 FIFO 가상 시간 운행을 추가했다. |
 | M2 실제 지도·Stop·커버리지 | PARTIAL (형상 그래프·후보) | OSM/Unity 도로 59 way, 187 node, 402 방향 edge를 AEQD로 변환했다. 인벤토리 14곳 모두 Stop 후보와 정문 왕복 경로를 제공한다. 하이테크/생활관 1·2·3/역을 포함한 v2이며 역은 Unity 중심선 기반 우회 복귀를 사용한다. 접근성·폭·통행·보행/차량 연결 승인과 비룡플라자 정책은 미완료다. 원본/생성 코드 해시와 누락/오류 실패 처리를 검증했다. |
-| M3 혼잡·동적 재계획 | PARTIAL (시간대 prior 표시만) | 2026-11-09: 다섯 시간대 pulse 기반 구역 ρ_prior와 도로별 NORMAL/CAUTION/AVOID를 계산해 웹과 Unity PC에만 표시한다. 구역·생성률은 합성이며 CLOSED는 만들지 않는다. 센서 관측 혼잡, 경로 비용 반영, A* Full Replan/D* Lite, T04~T06/T24 전체 인수는 없다. [범위](CROWD_PRIOR.md) |
+| M3 혼잡·동적 재계획 | PARTIAL (시간대 prior 표시 + 출발 시 경로 비용) | 2026-11-09: 다섯 시간대 pulse 기반 구역 ρ_prior와 도로별 NORMAL/CAUTION/AVOID를 계산해 웹과 Unity PC에만 표시한다. 2026-11-29: 같은 등급을 경로 계획 시점의 전역 경로 비용과 §8 AVOID 우회 판단에 반영한다. 구역·생성률·저속/패널티는 합성이며 CLOSED는 만들지 않는다. 센서 관측 혼잡, 운행 중 재계획(A* Full Replan/D* Lite), 차량 제어 감속, T04~T06/T24 전체 인수는 없다. [범위](CROWD_PRIOR.md) |
 | M4 센서·안전·지역 계획 | PARTIAL (Python 독립 기초) | 센서 관측 검증, TTC/정지거리 조언, 정적 RRT 기하 후보와 신규 24개 테스트를 추가했다. 전체 backend 147개 통과. 합성 RRT/TTC 웹 시각화를 제공한다. Unity SensorRig/통신/제어/재출발/동적 궤적 검증 및 T07~T09/T21 전체 인수는 미완료다. [범위와 연결 계획](LOCAL_AVOIDANCE.md)을 따른다. |
 | M5 다중 차량·배차·경합 | PARTIAL (가상 시간 한정) | 3대 차량의 가용 순서 FIFO, 합성 배터리 소모·15% 예비량·차량별 거점 가상 충전과 재배차를 검증했다. Greedy/Hungarian 선택·독립 반복 비교와 장기 대기 보호를 추가했다. 실제 제원/충전소 검증, 다중 차량 Physics·Reservation/CBS·수요 기반 재배치 정책은 없다. 정적 거점 분산 운용만 제공한다. M5 전체 완료가 아니다. |
 | M5a 실시간 통합 | NOT_STARTED | Python WebSocket, PC/Mobile 권위 상태, 실제 호출/ACK/재접속/세션 격리, 센서 입력 연결이 없다. |

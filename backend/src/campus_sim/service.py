@@ -10,6 +10,7 @@ from time import monotonic, perf_counter
 from uuid import uuid4
 
 from campus_sim.battery import BatteryPolicy, BatteryState, ChargeSession
+from campus_sim.crowd_routing import CrowdCostView
 from campus_sim.dispatch import (
     Assignment,
     FifoDispatch,
@@ -56,6 +57,8 @@ class MobilityService:
     graph: RoadGraph | None = None
     costs: CostSnapshot | None = None
     route_algorithm: str = "dijkstra"
+    # Optional crowd prior provider: simulation time -> route cost view (or None).
+    crowd_costs: Callable[[float], CrowdCostView | None] | None = field(default=None, repr=False)
     dispatch_algorithm: str = "fifo"
     dispatch_log: list[dict] = field(default_factory=list)
     _defer_dispatch: bool = field(default=False, init=False, repr=False)
@@ -260,6 +263,11 @@ class MobilityService:
         self.step()
         return [request for request in self.requests.values() if request.owner_id == owner_id]
 
+    def crowd_view(self, now_s: float) -> CrowdCostView | None:
+        if self.crowd_costs is None or self.costs is None:
+            return None
+        return self.crowd_costs(now_s)
+
     def _select_stop(self, landmark_id: str, requires_step_free: bool) -> Stop:
         landmark = self.landmarks.get(landmark_id)
         if landmark is None:
@@ -293,6 +301,7 @@ class MobilityService:
             order[identifier] = index
         routes: dict[tuple[str, str], tuple[RoutePlan, RoutePlan, RoutePlan]] = {}
         needs_charge: set[str] = set()
+        crowd = self.crowd_view(now_s)
         self.waiting_reasons = {
             r.id: (self.waiting_reasons.get(r.id, "WAITING_EXTERNAL_EXECUTOR")
                    if r.id in self.external_request_ids else "WAITING_FEASIBLE_VEHICLE")
@@ -313,7 +322,7 @@ class MobilityService:
                 self.waiting_reasons[request.id] = "MISSING_MAP_MAPPING"
                 return False
             plan = plan_round_trip(
-                self.graph, self.costs, home, pickup, dropoff, self.route_algorithm
+                self.graph, self.costs, home, pickup, dropoff, self.route_algorithm, crowd
             )
             if plan is None:
                 self.waiting_reasons[request.id] = "NO_ROUND_TRIP_ROUTE"
@@ -538,6 +547,7 @@ class MobilityService:
         if policy is None or self.graph is None or self.costs is None:
             return []
         times = []
+        crowd = self.crowd_view(self._time_s)
         for charge in self.charges:
             if charge.completed:
                 continue
@@ -556,7 +566,7 @@ class MobilityService:
                 if home is None or pickup is None or dropoff is None:
                     continue
                 plan = plan_round_trip(
-                    self.graph, self.costs, home, pickup, dropoff, self.route_algorithm
+                    self.graph, self.costs, home, pickup, dropoff, self.route_algorithm, crowd
                 )
                 if plan is None:
                     continue

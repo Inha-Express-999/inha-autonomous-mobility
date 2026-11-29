@@ -20,6 +20,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from campus_sim.crowd import CrowdPrior, road_groups
+from campus_sim.crowd_routing import plan_with_crowd
 from campus_sim.domain import CreateRequest, RequestStatus
 from campus_sim.map_coordinates import MapCoordinates
 from campus_sim.planning import AStarPlanner, DijkstraPlanner, NoPath
@@ -35,6 +36,7 @@ class DemoControl(BaseModel):
     paused: bool | None = None
     planner: Literal["astar", "dijkstra"] | None = None
     dispatch: Literal["fifo", "greedy", "hungarian"] | None = None
+    crowd_routing: bool | None = None
 
 
 class DemoPlan(BaseModel):
@@ -84,11 +86,17 @@ def point_along(polyline, fraction):
     return list(polyline[-1])
 
 
+def edge_durations(route, service):
+    """Per-edge travel seconds the plan was made with (crowd slowdown included)."""
+    if len(route.edge_costs_s) == len(route.edge_ids):
+        return route.edge_costs_s
+    return tuple(service.costs.costs_s[identifier] for identifier in route.edge_ids)
+
+
 def route_position(route, elapsed, service):
     """Respect individual edge costs, including different speed caps."""
     edges = {edge.id: edge for edge in service.graph.edges}
-    for identifier in route.edge_ids:
-        duration = service.costs.costs_s[identifier]
+    for identifier, duration in zip(route.edge_ids, edge_durations(route, service)):
         if elapsed < duration:
             return point_along(edges[identifier].polyline, elapsed / duration)
         elapsed -= duration
@@ -183,15 +191,35 @@ class DemoSession:
         self.map["geometry_hash"] = self.physical.geometry_hash
         self.physical_dispatch = PhysicalDispatcher(self)
         self.crowd = CrowdPrior.from_service(self.service, self.root)
+        self.crowd_routing = self.crowd.config.routing.enabled
+        self._attach_crowd_routing()
+
+    def _attach_crowd_routing(self):
+        """Global route search reads the prior through the service (AGENTS §6/§8)."""
+        service = self.service
+
+        def provider(now_s):
+            if not self.crowd_routing or service.costs is None:
+                return None
+            return self.crowd.routing_view(now_s, service.costs)
+
+        service.crowd_costs = provider
+
+    def _crowd_changed(self):
+        # Cached physical feasibility estimates were planned with the old costs.
+        self.physical_dispatch.estimates.clear()
+        self.physical_dispatch.retry_at = 0.0
 
     def crowd_state(self):
         """PC/web-only prior snapshot; mobile clients must not subscribe (AGENTS §11/§13)."""
         with self.lock:
+            snapshot = self.crowd.snapshot(self.service._time_s)
+            snapshot["routing"]["applied_to_route_cost"] = self.crowd_routing
             return {
                 "run_id": self.run_id,
                 "map_version": self.service.graph.map_version,
                 "geometry_hash": self.physical.geometry_hash,
-                **self.crowd.snapshot(self.service._time_s),
+                **snapshot,
             }
 
     def crowd_time(self, command: CrowdTime):
@@ -205,6 +233,7 @@ class DemoSession:
                 raise ValueError("time_of_day is required for set")
             else:
                 self.crowd.set_time_of_day(now, command.time_of_day)
+            self._crowd_changed()
             return self.crowd_state()
 
     def unity_roads(self):
@@ -285,11 +314,23 @@ class DemoSession:
                         "trajectory": [
                             {
                                 "points": edge.polyline,
-                                "duration_s": service.costs.costs_s[identifier],
+                                "duration_s": duration,
                             }
                             for route in (trip.pickup_route, trip.delivery_route, trip.return_route)
-                            for identifier in route.edge_ids
+                            for identifier, duration in zip(
+                                route.edge_ids, edge_durations(route, service)
+                            )
                             for edge in [next(e for e in service.graph.edges if e.id == identifier)]
+                        ]
+                        if trip
+                        else [],
+                        "route_crowd": [
+                            {"phase": phase, **route.crowd}
+                            for phase, route in zip(
+                                ("TO_PICKUP", "TO_DROPOFF", "RETURNING"),
+                                (trip.pickup_route, trip.delivery_route, trip.return_route),
+                            )
+                            if route.crowd and route.crowd.get("reason")
                         ]
                         if trip
                         else [],
@@ -312,7 +353,8 @@ class DemoSession:
                                             observation_fresh=physics["observation_fresh"],
                                             obstacles_ignored=physics["obstacles_ignored"],
                                             lane_model=physics["lane_model"], lane_ids=physics["lane_ids"],
-                                            lane_error_m=physics["lane_error_m"], lane_profile_hash=physics["lane_profile_hash"])
+                                            lane_error_m=physics["lane_error_m"], lane_profile_hash=physics["lane_profile_hash"],
+                                            route_crowd=physics["route_crowd"])
                     job=next((j for j in self.physical_dispatch.jobs.values()
                               if j.vehicle_id==vehicle.id and not j.returned),None)
                     if job is not None:
@@ -335,6 +377,7 @@ class DemoSession:
                 "speed": self.clock.speed,
                 "paused": self.clock.paused,
                 "planner": service.route_algorithm,
+                "crowd_routing": self.crowd_routing,
                 "dispatch": service.dispatch_algorithm,
                 "physical_dispatch": service.dispatch_algorithm,
                 "physical_dispatch_diagnostics": dict(self.physical_dispatch.diagnostics),
@@ -418,6 +461,9 @@ class DemoSession:
                 self.service.route_algorithm = command.planner
                 self.physical_dispatch.estimates.clear()
                 self.physical_dispatch.retry_at = 0.
+            if command.crowd_routing is not None:
+                self.crowd_routing = command.crowd_routing
+                self._crowd_changed()
             self.service.step()
             if command.speed is not None:
                 self.clock.speed = 1. if self.physical.vehicles else command.speed
@@ -435,21 +481,30 @@ class DemoSession:
                 for name in (command.pickup, command.dropoff)
             )
             results = {}
+            # Both planners see the same crowd snapshot sequence (E1 stays comparable).
+            crowd = service.crowd_view(service._time_s)
             for name, planner in (("astar", AStarPlanner()), ("dijkstra", DijkstraPlanner())):
-                route = planner.search(service.graph, start, goal, service.costs)
+                route = (
+                    planner.search(service.graph, start, goal, service.costs)
+                    if crowd is None
+                    else plan_with_crowd(planner, service.graph, start, goal, crowd)
+                )
+                found = not isinstance(route, NoPath)
                 results[name] = {
-                    "found": not isinstance(route, NoPath),
-                    "points": route.polyline if not isinstance(route, NoPath) else (),
-                    "cost_s": route.cost_s if not isinstance(route, NoPath) else None,
-                    "length_m": route.length_m if not isinstance(route, NoPath) else None,
+                    "found": found,
+                    "points": route.polyline if found else (),
+                    "cost_s": route.cost_s if found else None,
+                    "length_m": route.length_m if found else None,
                     "stats": asdict(route.stats),
+                    "crowd": route.crowd if found else None,
                 }
             return {
                 "start_node": start,
                 "goal_node": goal,
                 "results": results,
                 "map_version": service.graph.map_version,
-                "cost_snapshot_id": service.costs.id,
+                "cost_snapshot_id": service.costs.id if crowd is None else crowd.slow.id,
+                "crowd_routing": crowd is not None,
             }
 
     def submit(self, command: CreateRequest):
@@ -496,4 +551,5 @@ class DemoSession:
             self.physical = UnityDriveSession(self, unity_map(self.service)["geometry_hash"])
             self.physical_dispatch = PhysicalDispatcher(self)
             self.crowd = CrowdPrior.from_service(self.service, self.root)
+            self._attach_crowd_routing()
             return self.state()

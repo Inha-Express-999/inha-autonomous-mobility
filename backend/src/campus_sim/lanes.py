@@ -82,11 +82,12 @@ def shift(point, direction, offset):
 
 
 def directed_lane_route(graph, costs, incoming, goal, profiles, coordinates, minimum_radius,
-                        algorithm="astar"):
+                        algorithm="astar", excluded=frozenset()):
     """A* or Dijkstra over directed edges; a node alone loses turn feasibility.
 
     Returns following edges (excluding incoming), or None. The same geometric
     connector validation used for execution rejects unavailable turns during search.
+    ``excluded`` edges are not entered (crowd AVOID detour attempt; incoming stays).
     """
     from heapq import heappop, heappush
     from campus_sim.planning import AStarPlanner
@@ -111,7 +112,7 @@ def directed_lane_route(graph, costs, incoming, goal, profiles, coordinates, min
                 identifier = parent[identifier]
             return list(reversed(result))
         for following in graph._outgoing[edge.v]:
-            if not following.vehicle_allowed or following.stairs:
+            if not following.vehicle_allowed or following.stairs or following.id in excluded:
                 continue
             try:
                 lane_path([parts[edge.id], parts[following.id]], minimum_radius)

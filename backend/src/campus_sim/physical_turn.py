@@ -127,8 +127,11 @@ def prefer_shorter_turn(session, vehicle_id, command):
     turn_distance = sum(sum(math.hypot(b.x-a.x,b.z-a.z) for a,b in zip(arc,arc[1:]))
                         for arc in candidate.turn.controller.arcs)
     cruise = command.cruise_speed_kmh / 3.6
-    forward_cost = distance(vehicle.route_unity) / cruise
-    turn_cost = distance(candidate.route_unity) / cruise + turn_distance / .55 + 6.
+    # Crowd prior slowdown and AVOID pass-through penalty keep the comparison
+    # consistent with the route search (zero when no crowd decision applies).
+    crowd = lambda v: sum((v.route_crowd or {}).get(k, 0.) for k in ("delay_s", "penalty_s"))
+    forward_cost = distance(vehicle.route_unity) / cruise + crowd(vehicle)
+    turn_cost = distance(candidate.route_unity) / cruise + turn_distance / .55 + 6. + crowd(candidate)
     if turn_cost + 1. >= forward_cost:
         return False
     vehicle.__dict__.update(candidate.__dict__)

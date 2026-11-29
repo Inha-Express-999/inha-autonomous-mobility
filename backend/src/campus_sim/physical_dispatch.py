@@ -133,7 +133,8 @@ class PhysicalDispatcher:
             if plan.turn:
                 turn_length=sum(sum(math.hypot(b.x-a.x,b.z-a.z) for a,b in zip(arc,arc[1:]))
                                 for arc in plan.turn.controller.arcs)
-            durations.append(length/min(40/3.6,plan.cruise_speed_mps)+turn_length/.55+(6 if plan.turn else 0))
+            durations.append(length/min(40/3.6,plan.cruise_speed_mps)+turn_length/.55+(6 if plan.turn else 0)
+                             +(plan.route_crowd or {}).get('delay_s',0.))
             length+=turn_length
             policy=service.battery_policy
             if policy:

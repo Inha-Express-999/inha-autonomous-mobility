@@ -3,6 +3,7 @@
 This is a synthetic planning/display prior. It never reads Unity pedestrian
 Ground Truth and never produces CLOSED: closing a zone needs a current sensor
 observation or an explicit closure, which are not implemented yet.
+``routing_view`` turns the prior into global route costs (``campus_sim.crowd_routing``).
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from campus_sim.planning import EdgeId, Point, RoadEdge, RoadGraph
+from campus_sim.crowd_routing import CrowdCostView
+from campus_sim.planning import CostSnapshot, EdgeId, Point, RoadEdge, RoadGraph
 
 DAY_S = 86_400.0
 CONFIG_PATH = Path("configs/crowd_prior.json")
@@ -53,9 +55,21 @@ class CrowdZone(BaseModel):
     avoid_during_window: bool
 
 
+class CrowdRoutingConfig(BaseModel):
+    """Synthetic routing policy values (AGENTS §8/§12), not measured crowd safety limits."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
+    enabled: bool
+    slow_speed_mps: float = Field(gt=0)
+    avoid_penalty_s_per_m: float = Field(ge=0)
+    detour_extra_s: float = Field(ge=0)
+    detour_ratio: float = Field(ge=0)
+    refresh_s: float = Field(gt=0, le=60)
+
+
 class CrowdPriorConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     source: str = Field(min_length=1)
     verification: Literal["synthetic"]
     note: str
@@ -75,6 +89,7 @@ class CrowdPriorConfig(BaseModel):
     close_density: float = Field(gt=0)
     road_min_overlap_m: float = Field(ge=0)
     road_min_overlap_ratio: float = Field(gt=0, le=1)
+    routing: CrowdRoutingConfig
     zones: list[CrowdZone] = Field(min_length=1)
 
     @field_validator("start_time_of_day")
@@ -177,8 +192,12 @@ class CrowdPrior:
             self.zones.append(zone)
             self.centers[zone.id] = center
         self.road_zones: dict[str, tuple[str, ...]] = {}
+        # Directed edge -> {zone id: length inside that zone circle (m)}; same
+        # membership rule as the display so the map and the route cost agree.
+        self.edge_inside: dict[EdgeId, dict[str, float]] = {}
+        self.edge_speed = {edge.id: edge.speed_mps for edge in graph.edges}
         for road in self.roads:
-            members = []
+            members, lengths = [], {}
             for zone in self.zones:
                 inside = length_inside_circle(road.polyline, self.centers[zone.id], zone.radius_m)
                 if inside > 0 and (
@@ -186,8 +205,12 @@ class CrowdPrior:
                     or inside >= config.road_min_overlap_ratio * road.length_m
                 ):
                     members.append(zone.id)
+                    lengths[zone.id] = inside
             if members:
                 self.road_zones[road.id] = tuple(members)
+                for edge_id in road.edge_ids:
+                    self.edge_inside[edge_id] = lengths
+        self._view_cache: tuple[tuple, CrowdCostView] | None = None
 
     @classmethod
     def from_service(cls, service, root: Path) -> CrowdPrior:
@@ -274,14 +297,73 @@ class CrowdPrior:
             return "CAUTION", "PRIOR_DENSITY"
         return "NORMAL", None
 
+    def zone_levels(self, time_of_day_s: float) -> dict[str, tuple[float, Level, str | None]]:
+        window = self.in_window(time_of_day_s)
+        result = {}
+        for zone in self.zones:
+            rho = self.density(zone, time_of_day_s)
+            result[zone.id] = (rho, *self.level(zone, rho, window))
+        return result
+
+    def routing_view(self, sim_time_s: float, base: CostSnapshot) -> CrowdCostView:
+        """Route costs for the current prior time, refreshed every ``routing.refresh_s``.
+
+        CAUTION/AVOID slow the inside-zone length to ``slow_speed_mps`` (never
+        faster than the edge limit); AVOID also carries a selection penalty.
+        """
+        r = self.config.routing
+        tod = self.time_of_day(sim_time_s)
+        bucket = int(tod // r.refresh_s)
+        key = (bucket, base.id, base.map_version, self.override)
+        if self._view_cache is not None and self._view_cache[0] == key:
+            return self._view_cache[1]
+        bucket_tod = bucket * r.refresh_s
+        levels = self.zone_levels(bucket_tod)
+        slow, penalized = dict(base.costs_s), dict(base.costs_s)
+        avoid, caution, edge_zones = set(), set(), {}
+        for edge_id, lengths in self.edge_inside.items():
+            if edge_id not in slow:
+                continue
+            worst = max(
+                lengths,
+                key=lambda z: (LEVEL_RANK[levels[z][1]], levels[z][0]),
+            )
+            level = levels[worst][1]
+            if level == "NORMAL":
+                continue
+            inside = lengths[worst]
+            extra = inside * max(0.0, 1 / r.slow_speed_mps - 1 / self.edge_speed[edge_id])
+            slow[edge_id] += extra
+            penalized[edge_id] += extra
+            edge_zones[edge_id] = worst
+            if level == "AVOID":
+                avoid.add(edge_id)
+                penalized[edge_id] += inside * r.avoid_penalty_s_per_m
+            else:
+                caution.add(edge_id)
+        label = format_clock(bucket_tod)
+        view = CrowdCostView(
+            time_of_day=label,
+            base=base,
+            slow=CostSnapshot(f"{base.id}+crowd@{label}", base.map_version, slow),
+            penalized=CostSnapshot(f"{base.id}+crowd-penalty@{label}", base.map_version, penalized),
+            avoid_edges=frozenset(avoid),
+            caution_edges=frozenset(caution),
+            edge_zones=edge_zones,
+            detour_extra_s=r.detour_extra_s,
+            detour_ratio=r.detour_ratio,
+        )
+        self._view_cache = (key, view)
+        return view
+
     def snapshot(self, sim_time_s: float) -> dict:
         c = self.config
         tod = self.time_of_day(sim_time_s)
         window = self.in_window(tod)
         zones = {}
+        levels = self.zone_levels(tod)
         for zone in self.zones:
-            rho = self.density(zone, tod)
-            level, reason = self.level(zone, rho, window)
+            rho, level, reason = levels[zone.id]
             zones[zone.id] = {
                 "id": zone.id,
                 "name": zone.name,
@@ -336,6 +418,12 @@ class CrowdPrior:
             "unavailable_zones": list(self.unavailable),
             "roads": roads,
             "road_count": len(self.roads),
+            "routing": {
+                "applied_to_route_cost": self.config.routing.enabled,
+                "slow_speed_mps": self.config.routing.slow_speed_mps,
+                "detour_extra_s": self.config.routing.detour_extra_s,
+                "detour_ratio": self.config.routing.detour_ratio,
+            },
         }
 
     def road_geometry(self) -> list[dict]:

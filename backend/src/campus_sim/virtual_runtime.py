@@ -1,6 +1,9 @@
 """Synthetic travel-time simulation, not Unity Physics or verified campus data."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from campus_sim.planning import (
     AStarPlanner,
@@ -11,6 +14,9 @@ from campus_sim.planning import (
     RoadGraph,
     RoutePlan,
 )
+
+if TYPE_CHECKING:
+    from campus_sim.crowd_routing import CrowdCostView
 
 
 @dataclass
@@ -59,13 +65,24 @@ def plan_round_trip(
     pickup: str,
     dropoff: str,
     algorithm: str = "dijkstra",
+    crowd: CrowdCostView | None = None,
 ) -> tuple[RoutePlan, RoutePlan, RoutePlan] | None:
+    """Three legs. With ``crowd`` the crowd prior decides costs/detours per leg."""
     if algorithm not in {"dijkstra", "astar"}:
         raise ValueError("unknown route algorithm")
     planner = AStarPlanner() if algorithm == "astar" else DijkstraPlanner()
+    if crowd is not None:
+        from campus_sim.crowd_routing import plan_with_crowd
+
+        if crowd.base.id != costs.id or crowd.base.map_version != graph.map_version:
+            raise ValueError("crowd view was built from a different cost snapshot")
     routes = []
     for start, goal in ((home, pickup), (pickup, dropoff), (dropoff, home)):
-        route = planner.search(graph, start, goal, costs)
+        route = (
+            planner.search(graph, start, goal, costs)
+            if crowd is None
+            else plan_with_crowd(planner, graph, start, goal, crowd)
+        )
         if isinstance(route, NoPath):
             return None
         routes.append(route)

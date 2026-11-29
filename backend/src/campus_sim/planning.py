@@ -143,6 +143,10 @@ class RoutePlan:
     cost_s: float
     length_m: float
     stats: SearchStats
+    # Per-edge cost used for this plan (travel seconds), aligned with edge_ids.
+    edge_costs_s: tuple[float, ...] = ()
+    # Crowd prior routing decision (campus_sim.crowd_routing); None when not applied.
+    crowd: dict | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -220,6 +224,7 @@ class DijkstraPlanner:
                     cost,
                     sum(e.length_m for e in route),
                     stats(),
+                    tuple(costs.costs_s[e.id] for e in route),
                 )
             for edge in graph._outgoing[node]:
                 if edge.id in closed_edges or not edge.vehicle_allowed or edge.stairs:

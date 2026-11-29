@@ -1,8 +1,8 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "source": "user_observation_and_synthetic_model",
   "verification": "synthetic",
-  "note": "Time-of-day pedestrian prior only. Zones are synthetic circles around road-anchored stop candidates, not verified polygons or measured counts.",
+  "note": "Time-of-day pedestrian prior only. Zones are synthetic circles around road-anchored stop candidates, not verified polygons or measured counts. routing values are synthetic policy assumptions, not crowd safety limits.",
   "timezone": "Asia/Seoul",
   "start_time_of_day": "08:30:00",
   "transition_times": [
@@ -25,6 +25,14 @@
   "close_density": 1.0,
   "road_min_overlap_m": 10,
   "road_min_overlap_ratio": 0.5,
+  "routing": {
+    "enabled": true,
+    "slow_speed_mps": 2.5,
+    "avoid_penalty_s_per_m": 1.0,
+    "detour_extra_s": 90,
+    "detour_ratio": 0.3,
+    "refresh_s": 1
+  },
   "zones": [
     {
       "id": "biryong_plaza_front",

@@ -1,5 +1,15 @@
 # 변경 이력
 
+## 0.6.1.0 — 2026-11-29 · 혼잡 예상을 경로탐색 비용에 반영
+
+- 작업: `campus_sim.crowd_routing` 추가. 시간대 prior의 CAUTION/AVOID 도로에서 구역 안 길이를 합성 저속(2.5 m/s)으로 지나는 시간을 경로 비용에 더한다(ETA·가상 재생 포함). AVOID는 §8대로 제외 우회를 찾아 증가가 `max(90초, 경로시간×0.3)` 이내면 우회(`CROWD_AVOIDANCE`), 아니면 선택 패널티(1 s/m)를 넣은 저속 통과(`CROWD_SLOW_PASSAGE`)로 고른다. 패널티는 ETA에 넣지 않는다.
+- 작업: 가상 배차 왕복·충전 대기 계산, Unity 물리 자동 운행의 차선 경로(`directed_lane_route`의 `excluded`)와 차선 없는 A*/Dijkstra, 회차 비교, 물리 배차 예상 시간, 웹 A*/Dijkstra 구간 비교에 같은 비용을 적용했다. `RoutePlan`에 `edge_costs_s`와 `crowd` 판단 기록을 추가했다.
+- 작업: 웹 툴바 "혼잡 반영" 켜기/끄기(`POST /v1/demo/control {"crowd_routing": bool}`), 차량 카드의 "혼잡 구간 우회/저속 통과 (예상)", 상태의 `crowd_routing`·차량 `route_crowd`, `/v1/demo/crowd`의 `routing`을 추가했다. 테스트 `test_crowd_routing.py` 15개 추가.
+- 이유: 혼잡·비룡플라자 우회(AGENTS §6·§8, M3)를 표시뿐 아니라 실제 경로 선택에 반영하기 위해서다.
+- 호환성/마이그레이션: `configs/crowd_prior.json` 설정 `schema_version` 1→2(`routing` 필수). 통신 schema·map_version은 그대로다. 기본값이 켜짐이라 혼잡 시간대에는 같은 요청의 경로·ETA가 이전보다 길어질 수 있다. 끄면 이전 경로와 같다. API 응답에는 필드만 추가됐다. 태그 v0.6.2.0~v0.6.6.0은 다른 브랜치가 이미 사용 중이며 v0.6.1.0은 미사용이라 이 번호를 썼다.
+- 검증: `pytest backend/tests` — 525 passed, 5 xfailed, 2 failed(변경 전 HEAD와 같은 기존 실패: test_battery_fleet, test_connection_audit). 웹 `/demo/` 10:25에서 기숙사1→학생회관이 비룡플라자 앞을 우회하는 것과 카드 문구를 화면으로 확인했다.
+- 미검증/한계: 혼잡 수치는 합성 prior이며 실측이 아니다. 차량 제어 속도(CAUTION 감속), 센서 관측 혼잡, 운행 중 재계획(A* Full Replan/D* Lite)은 없다. Unity 물리 실제 주행, PC/모바일 Unity 화면 문구, 경로 계획 시간 증가(계획당 탐색 최대 4회)는 확인하지 않았다.
+
 ## 0.6.0.0 — 2026-11-17 · main에 모바일 자동 포커스·PC 다중 카메라 보기 병합
 
 - 작업: `merge-mobile-pc-client`(0.5.13.0 모바일 배정 차량 자동 포커스 + 0.5.14.0 PC 운행 지도 기본/전체 보기, 0.5.15.0 병합)를 main에 병합했다. main은 0.5.11.1에서 갈라진 뒤 변경이 없어 충돌은 없었다.

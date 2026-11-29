@@ -1,6 +1,6 @@
-# 도로 혼잡 예상(시간대 prior) 표시
+# 도로 혼잡 예상(시간대 prior) 표시와 경로 비용 반영
 
-프로젝트 0.5.7.0 · 2026-11-09 · `road-density` 브랜치. 범위는 **표시 전용 시간대 예상값**이다. 실측 혼잡, 센서 관측 혼잡, 경로 비용 반영은 포함하지 않는다.
+프로젝트 0.5.7.0 · 2026-11-09 · `road-density` 브랜치에서 **표시 전용 시간대 예상값**으로 시작했다. 2026-11-29 0.6.1.0(`congestion` 브랜치)에서 같은 예상값을 **전역 경로 비용**에 반영했다(아래 "경로 비용 반영"). 실측 혼잡, 센서 관측 혼잡, 운행 중 재계획은 포함하지 않는다.
 
 ## 흐름
 
@@ -24,7 +24,38 @@ configs/crowd_prior.json ─┐
 - 생성률·체류시간·유효면적은 모두 합성 가정이다(`verification: "synthetic"`). 실측 인원이나 공식 시간표가 아니다.
 - 미등록 랜드마크를 기준으로 한 구역은 `unavailable_zones`에 `ANCHOR_NOT_IN_MAP`으로 보고하며, 다른 위치로 대체하지 않는다.
 - Unity 보행자 Ground Truth를 읽지 않는다. 화면 문구는 "시간대 추정(실측 아님)"이다.
-- 배차·A* 경로 비용·차량 제어에는 아직 반영하지 않는다(`crowd_penalty_s`, AVOID 구간 제외, D* Lite는 후속).
+- 2026-11-29부터 경로 비용에 반영한다(아래). 차량 제어 속도와 운행 중 재계획(A* Full Replan/D* Lite)에는 반영하지 않는다.
+
+## 경로 비용 반영 (2026-11-29)
+
+```text
+CrowdPrior.routing_view(시각, 기본 비용) ─→ CrowdCostView(1초 단위 캐시)
+   ├ slow      : 기본 시간 + 구역 안 길이 × (1/저속 − 1/도로 제한)   ← CAUTION·AVOID, ETA/재생에 사용
+   └ penalized : slow + 구역 안 길이 × avoid_penalty_s_per_m         ← AVOID 저속 통과 선택에만 사용
+crowd_routing.choose_route(§8)
+   1) slow 비용으로 탐색. AVOID를 안 지나면 그대로(기본 경로와 달라졌으면 CROWD_AVOIDANCE)
+   2) AVOID를 지나면 AVOID 간선을 빼고 다시 탐색. 증가 ≤ max(90초, 경로시간×0.3)이면 우회(CROWD_AVOIDANCE)
+   3) 아니면 penalized 비용으로 탐색해 저속 통과(CROWD_SLOW_PASSAGE)
+```
+
+- 설정: `configs/crowd_prior.json`의 `routing`(설정 `schema_version` 1→2). `slow_speed_mps` 2.5, `avoid_penalty_s_per_m` 1.0, `detour_extra_s` 90, `detour_ratio` 0.3, `refresh_s` 1. 모두 **합성 정책값**이며 군중 안전 기준이 아니다. 90초/0.3은 AGENTS §8·§12 값이다.
+- 모든 추가 비용은 0 이상이라 A* 휴리스틱의 일관성이 유지된다. 실제 지도 182개 랜드마크 쌍에서 08:30·10:25·12:30 모두 A*=Dijkstra 비용이었다.
+- **CLOSED는 만들지 않으므로** prior만으로 간선을 하드 제외하지 않는다. AVOID 제외는 우회 시도에만 쓴다. 목적지가 AVOID 구역 안이면 우회가 없어 저속 통과가 된다(10:25 기준 비룡플라자 출발/도착 26쌍).
+- ETA와 가상 재생 시간은 `slow`(저속 통과 시간)만 쓴다. `penalized`의 패널티는 경로 선택에만 쓰고 ETA에 넣지 않는다. 경로마다 `RoutePlan.crowd`에 사유·지연(`delay_s`)·패널티(`penalty_s`)·우회 증가량·피한 구역을 남긴다.
+- 적용 위치:
+  - 가상 배차(`MobilityService._dispatch_at`, 충전 대기 계산)의 세 구간 왕복 계획. 배차 시점의 prior로 한 번 계획하며 운행 중 다시 계획하지 않는다.
+  - Unity 물리 자동 운행(`UnityDriveSession.mission`)의 차선 경로 탐색(`directed_lane_route`의 `excluded`)과 차선 없는 A*/Dijkstra. 회차 비교(`prefer_shorter_turn`)와 물리 배차 예상 시간에도 지연/패널티를 더한다.
+  - 웹 "구간 비교"(A*/Dijkstra)는 같은 비용 순서를 두 탐색기에 똑같이 적용하고 탐색량을 합산한다.
+- 켜기/끄기: 웹 툴바 "혼잡 반영"(`POST /v1/demo/control {"crowd_routing": bool}`). 기본은 설정의 `routing.enabled`(켜짐)이며 세션 초기화 뒤에도 유지된다. 상태 `crowd_routing`, `/v1/demo/crowd`의 `routing.applied_to_route_cost`로 확인한다.
+- 표시: 웹 차량 카드에 현재 구간의 "혼잡 구간 우회 (예상)" 또는 "혼잡 구간 저속 통과 (예상)"를 쓴다. 상태의 차량 `route_crowd`(가상: 구간별 목록, 물리: 현재 경로 하나)에 원자료가 있다. Unity PC/모바일 화면 문구는 아직 연결하지 않았다.
+- 하지 않는 것: 차량 제어 속도 제한(CAUTION 감속), 센서 관측 밀도, 운행 중 재계획(A* Full Replan/D* Lite), 대체 거점 제안.
+
+### 검증(2026-11-29, Windows · Python 3.14)
+
+- `python -m pytest backend/tests -q -p no:cacheprovider`: 525 passed, 5 xfailed, 2 failed. 실패 2개(`test_battery_fleet::test_battery_shortfall…`, `test_connection_audit::test_hitech_break…`)는 변경 전 HEAD에서도 같은 실패다. 신규 `test_crowd_routing.py` 15개 통과.
+- `ruff check`(변경 파일 중 신규/정리 대상) 통과, 신규 파일 `ruff format` 적용.
+- 웹 `/demo/`(포트 8799, 10:25): 기숙사1→학생회관 요청에서 운송·복귀 구간이 `CROWD_AVOIDANCE`(비룡플라자 앞)로 계획되고, 차량 카드에 "혼잡 구간 우회 (예상)"와 비룡플라자 빨간 구간을 피한 경로가 표시됐다. 콘솔 오류 없음.
+- 실제 Unity 물리 운행, PC/모바일 Unity 화면, 성능(경로 계획 시간 증가)은 확인하지 않았다. 계획 한 번에 탐색이 최대 3~4회 돈다.
 
 ## 역할별 공개 범위
 
