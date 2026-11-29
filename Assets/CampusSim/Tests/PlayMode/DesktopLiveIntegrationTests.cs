@@ -12,6 +12,7 @@ using UnityEngine;
 using UnityEngine.Networking;
 using UnityEngine.SceneManagement;
 using UnityEngine.TestTools;
+using UnityEngine.UI;
 
 namespace InhaExpress.Client.Tests
 {
@@ -46,6 +47,9 @@ namespace InhaExpress.Client.Tests
             DesktopServerLauncher launcher = null;
             GameObject reuseObject = null;
             int serverPid = 0;
+            bool sawStartup = false;
+            bool sawServerLaunch = false;
+            bool sawComplete = false;
             try
             {
                 yield return EditorSceneManager.LoadSceneAsyncInPlayMode(paths[0], new LoadSceneParameters(LoadSceneMode.Additive));
@@ -55,14 +59,36 @@ namespace InhaExpress.Client.Tests
                     bootstrap = UnityEngine.Object.FindFirstObjectByType<ClientBootstrap>();
                     launcher = bootstrap ? bootstrap.GetComponent<DesktopServerLauncher>() : null;
                     map = UnityEngine.Object.FindFirstObjectByType<CampusServerMap>();
-                    if (launcher && launcher.Ready && map && !string.IsNullOrEmpty(map.RunId) &&
-                        paths.All(p => SceneManager.GetSceneByPath(p).isLoaded)) break;
+                    var startup = GameObject.Find("Inha Mobil Startup");
+                    if (startup && !sawStartup)
+                    {
+                        var artwork = startup.GetComponentInChildren<RawImage>().texture;
+                        Assert.That(artwork.name, Is.EqualTo("inha-mobil-startup-pc"));
+                        Assert.That(GameObject.Find("Startup Version").GetComponent<Text>().text, Is.EqualTo($"v{Application.version}"));
+                        Assert.That(UnityEngine.Object.FindFirstObjectByType<WebClientHud>(), Is.Null);
+                        sawStartup = true;
+                    }
+                    if (startup)
+                    {
+                        string heading = GameObject.Find("Startup Stage").GetComponent<Text>().text;
+                        string percentage = GameObject.Find("Startup Percentage").GetComponent<Text>().text;
+                        sawServerLaunch |= heading == "서버 실행 중…" && percentage == "30%";
+                        sawComplete |= heading == "준비 완료" && percentage == "100%";
+                    }
+                    if (!startup && launcher && launcher.Ready && map && !string.IsNullOrEmpty(map.RunId) &&
+                        paths.All(p => SceneManager.GetSceneByPath(p).isLoaded) &&
+                        UnityEngine.Object.FindFirstObjectByType<WebClientHud>()) break;
                     yield return null;
                 }
                 Assert.That(launcher, Is.Not.Null);
                 Assert.That(launcher.Ready, Is.True, launcher.Status);
                 Assert.That(map, Is.Not.Null);
                 Assert.That(map.RunId, Is.Not.Null.And.Not.Empty, map.LastError);
+                Assert.That(sawStartup, Is.True);
+                Assert.That(sawServerLaunch, Is.True);
+                Assert.That(sawComplete, Is.True);
+                Assert.That(GameObject.Find("Inha Mobil Startup"), Is.Null);
+                VerifySettingsAndQuitDialog("PC");
                 Assert.That(launcher.OwnsServer, Is.True, "This opt-in test requires a free local port 8765.");
                 foreach (string path in paths) Assert.That(SceneManager.GetSceneByPath(path).isLoaded, Is.True, path);
                 Assert.That(UnityEngine.Object.FindObjectsByType<CampusServerMap>(FindObjectsSortMode.None).Length, Is.EqualTo(1));
@@ -167,6 +193,135 @@ namespace InhaExpress.Client.Tests
                 yield return null;
             }
             Assert.That(stopped, Is.True, "PC-owned Python did not exit after its stdin pipe closed.");
+        }
+
+        [UnityTest]
+        public IEnumerator MobileBootstrapWaitsForAddressAndOpensPassengerHudAfterLiveState()
+        {
+            if (Environment.GetEnvironmentVariable("CAMPUS_SIM_LIVE_TEST") != "1")
+                Assert.Ignore("Opt in with CAMPUS_SIM_LIVE_TEST=1 and install backend dependencies.");
+            var paths = new[] { "Mobile_Bootstrap", "CampusWorld", "CampusTerrain", "Mobile_Passenger" }
+                .Select(n => "Assets/CampusSim/Scenes/" + n + ".unity").ToArray();
+            bool hadAddress = PlayerPrefs.HasKey(ClientServerSettings.AddressKey);
+            string savedAddress = ClientServerSettings.MobileUrl;
+            var serverObject = new GameObject("Mobile startup test server");
+            var launcher = serverObject.AddComponent<DesktopServerLauncher>();
+            try
+            {
+                PlayerPrefs.DeleteKey(ClientServerSettings.AddressKey);
+                yield return launcher.EnsureRunning();
+                Assert.That(launcher.Ready, Is.True, launcher.Status);
+
+                yield return EditorSceneManager.LoadSceneAsyncInPlayMode(paths[0], new LoadSceneParameters(LoadSceneMode.Additive));
+                GameObject field = null;
+                double deadline = Time.realtimeSinceStartupAsDouble + 120;
+                while ((field = GameObject.Find("Startup Server Address")) == null &&
+                    Time.realtimeSinceStartupAsDouble < deadline) yield return null;
+                Assert.That(field, Is.Not.Null);
+                var startup = GameObject.Find("Inha Mobil Startup");
+                var artwork = startup.GetComponentInChildren<RawImage>().texture;
+                Assert.That(artwork.name, Is.EqualTo("inha-mobil-startup-mobile"));
+                Assert.That(GameObject.Find("Startup Version").GetComponent<Text>().text, Is.EqualTo($"v{Application.version}"));
+                var startupPercentage = GameObject.Find("Startup Percentage").GetComponent<Text>();
+                Assert.That(startupPercentage.text, Is.EqualTo("65%"));
+                Assert.That(UnityEngine.Object.FindFirstObjectByType<WebClientHud>(), Is.Null);
+
+                var input = field.GetComponent<InputField>();
+                var connect = GameObject.Find("Startup Connect").GetComponent<Button>();
+                input.text = "http://0.0.0.0:8765";
+                connect.onClick.Invoke();
+                yield return null;
+                Assert.That(startup.activeInHierarchy, Is.True);
+                Assert.That(UnityEngine.Object.FindFirstObjectByType<WebClientHud>(), Is.Null);
+
+                input.text = launcher.serverUrl;
+                connect.onClick.Invoke();
+                deadline = Time.realtimeSinceStartupAsDouble + 20;
+                bool sawInitialState = false;
+                bool sawComplete = false;
+                while (startup && startup.activeInHierarchy && Time.realtimeSinceStartupAsDouble < deadline)
+                {
+                    string heading = GameObject.Find("Startup Stage").GetComponent<Text>().text;
+                    sawInitialState |= heading == "첫 운행 상태 수신 중…" && startupPercentage.text == "85%";
+                    sawComplete |= heading == "준비 완료" && startupPercentage.text == "100%";
+                    yield return null;
+                }
+                Assert.That(sawInitialState, Is.True);
+                Assert.That(sawComplete, Is.True);
+                var map = UnityEngine.Object.FindFirstObjectByType<CampusServerMap>();
+                Assert.That(map.RunId, Is.EqualTo(launcher.RunId), map.LastError);
+                Assert.That(UnityEngine.Object.FindFirstObjectByType<WebClientHud>(), Is.Not.Null);
+                Assert.That(GameObject.Find("Inha Mobil Startup"), Is.Null);
+                Assert.That(PlayerPrefs.GetString(ClientServerSettings.AddressKey), Is.EqualTo(launcher.serverUrl));
+                VerifySettingsAndQuitDialog("Mobile");
+            }
+            finally
+            {
+                var bootstrap = UnityEngine.Object.FindFirstObjectByType<ClientBootstrap>();
+                if (bootstrap) UnityEngine.Object.DestroyImmediate(bootstrap.gameObject);
+                UnityEngine.Object.DestroyImmediate(serverObject);
+                if (hadAddress) PlayerPrefs.SetString(ClientServerSettings.AddressKey, savedAddress);
+                else PlayerPrefs.DeleteKey(ClientServerSettings.AddressKey);
+                PlayerPrefs.Save();
+            }
+            foreach (string path in paths.Reverse())
+                if (SceneManager.GetSceneByPath(path).isLoaded) yield return SceneManager.UnloadSceneAsync(path);
+        }
+
+        private static void VerifySettingsAndQuitDialog(string role)
+        {
+            string prefix = "InhaMobil.Settings." + role + ".";
+            string[] intKeys = { prefix + "FrameRate", prefix + "ReducedTextures", prefix + "Muted" };
+            var original = intKeys.Select(key => (key, exists: PlayerPrefs.HasKey(key), value: PlayerPrefs.GetInt(key))).ToArray();
+            string volumeKey = prefix + "Volume";
+            bool hadVolume = PlayerPrefs.HasKey(volumeKey);
+            float savedVolume = PlayerPrefs.GetFloat(volumeKey);
+            var main = GameObject.Find("Main Screen").GetComponent<CanvasGroup>();
+            Button FindButton(string name) => GameObject.Find(name).GetComponentInChildren<Button>();
+            try
+            {
+                Assert.That(GameObject.Find("Settings").transform.Find("Button/Icon").GetComponent<Image>().sprite, Is.Not.Null);
+                Assert.That(GameObject.Find("Quit").transform.Find("Button/Icon").GetComponent<Image>().sprite, Is.Not.Null);
+                FindButton("Settings").onClick.Invoke();
+                Assert.That(GameObject.Find("Settings Panel"), Is.Not.Null);
+                Assert.That(main.interactable, Is.False);
+                FindButton("FPS 30").onClick.Invoke();
+                Assert.That(Application.targetFrameRate, Is.EqualTo(30));
+                Assert.That(PlayerPrefs.GetInt(prefix + "FrameRate"), Is.EqualTo(30));
+
+                FindButton("Texture Default").onClick.Invoke();
+                int textureLimit = QualitySettings.globalTextureMipmapLimit;
+                FindButton("Texture Reduced").onClick.Invoke();
+                Assert.That(QualitySettings.globalTextureMipmapLimit, Is.EqualTo(textureLimit + 1));
+
+                var mute = FindButton("Mute");
+                if (mute.GetComponentInChildren<Text>().text == "음소거 해제") mute.onClick.Invoke();
+                GameObject.Find("Master Volume").GetComponent<Slider>().value = .35f;
+                Assert.That(AudioListener.volume, Is.EqualTo(.35f).Within(.001f));
+                Assert.That(PlayerPrefs.GetFloat(volumeKey), Is.EqualTo(.35f).Within(.001f));
+                mute.onClick.Invoke();
+                Assert.That(AudioListener.volume, Is.Zero);
+
+                FindButton("Reset Settings").onClick.Invoke();
+                Assert.That(PlayerPrefs.GetInt(prefix + "FrameRate"), Is.Zero);
+                Assert.That(PlayerPrefs.GetInt(prefix + "Muted"), Is.Zero);
+                FindButton("Close Settings").onClick.Invoke();
+                Assert.That(main.interactable, Is.True);
+                FindButton("Quit").onClick.Invoke();
+                Assert.That(GameObject.Find("Quit Dialog"), Is.Not.Null);
+                FindButton("Cancel Quit").onClick.Invoke();
+                Assert.That(GameObject.Find("Quit Dialog"), Is.Null);
+                Assert.That(main.interactable, Is.True);
+            }
+            finally
+            {
+                foreach (var previous in original)
+                    if (previous.exists) PlayerPrefs.SetInt(previous.key, previous.value);
+                    else PlayerPrefs.DeleteKey(previous.key);
+                if (hadVolume) PlayerPrefs.SetFloat(volumeKey, savedVolume);
+                else PlayerPrefs.DeleteKey(volumeKey);
+                PlayerPrefs.Save();
+            }
         }
     }
 }

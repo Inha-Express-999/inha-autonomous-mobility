@@ -52,6 +52,7 @@ namespace InhaExpress.Client.Presentation
         private float cameraSize, cameraAspect;
         private Rect previousViewport;
         private GameObject canvasRoot;
+        private ClientSettingsPanel settingsPanel;
         [SerializeField] private bool showWorldMarkers = false;
         private bool mobile;
         private Button disconnectButton;
@@ -138,11 +139,9 @@ namespace InhaExpress.Client.Presentation
             }
         }
 
-        public void Initialize(bool passenger) => StartCoroutine(WaitForWorld(passenger));
-
-        private IEnumerator WaitForWorld(bool passenger)
+        public void Initialize(CampusServerMap serverMap, bool passenger)
         {
-            while ((map = FindFirstObjectByType<CampusServerMap>()) == null) yield return null;
+            map = serverMap;
             Build(passenger);
         }
 
@@ -160,8 +159,7 @@ namespace InhaExpress.Client.Presentation
                 }
                 catch (ArgumentException) { ClearPendingRequest(); }
             }
-            map = FindFirstObjectByType<CampusServerMap>();
-            if (map != null) map.showStatus = false;
+            map.showStatus = false;
             canvasRoot = new GameObject("Inha Mobil Web UI", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
             canvasRoot.transform.SetParent(transform, false);
             FixtureUiFactory.EnsureEventSystem(canvasRoot.transform);
@@ -171,24 +169,23 @@ namespace InhaExpress.Client.Presentation
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = mobile ? new Vector2(390, 844) : new Vector2(1280, 720);
             scaler.matchWidthOrHeight = mobile ? 0 : .5f;
-            var root = FixtureUiFactory.Rect(canvasRoot.transform, "Safe Area", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+            var safe = FixtureUiFactory.Rect(canvasRoot.transform, "Safe Area", Vector2.zero, Vector2.one,
+                Vector2.zero, Vector2.zero);
+            safe.gameObject.AddComponent<SafeAreaPanel>();
+            var root = FixtureUiFactory.Rect(safe, "Main Screen", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
             safeRoot = root;
-            root.gameObject.AddComponent<SafeAreaPanel>();
+            var content = root.gameObject.AddComponent<CanvasGroup>();
             if (mobile)
             {
-            Panel(root, "Header", 0, .92f, 1, 1);
-            Label(root, "Brand", "Inha Mobil", mobile ? 23 : 24, mobile ? .14f : .065f, .93f, .55f, .995f, true);
-            var logo=Resources.Load<Texture2D>("inha-mobil-logo");
-            if(logo!=null) {
-                var icon=FixtureUiFactory.Rect(root,"Brand Logo",new Vector2(.025f,.935f),new Vector2(mobile?.12f:.055f,.99f),Vector2.zero,Vector2.zero).gameObject.AddComponent<RawImage>();
-                icon.texture=logo; icon.raycastTarget=false;
-            }
-            connection = Label(root, "Connection", "연결 확인 중", mobile ? 12 : 15, .58f, .94f, .97f, .985f);
-            connection.alignment = TextAnchor.MiddleRight;
+                BuildMobileHeader(root);
                 BuildMobile(root);
                 session = Label(root, "Version", $"v{Application.version}", 10, .05f, .01f, .95f, .04f);
             }
             else BuildOperator(root);
+            settingsPanel = ClientSettingsPanel.Create(safe, content, mobile, isOpen =>
+                {
+                    if (OperatorControls != null) OperatorControls.InputEnabled = !mobile && !isOpen;
+                }, () => TryGetComponent<DesktopServerLauncher>(out var launcher) && launcher.OwnsServer);
             Canvas.ForceUpdateCanvases();
             worldCamera = Camera.main;
             foreach (var camera in FindObjectsByType<Camera>(FindObjectsInactive.Include, FindObjectsSortMode.None))
@@ -302,6 +299,40 @@ namespace InhaExpress.Client.Presentation
             lastSafeArea = safe;
         }
 
+        private void BuildMobileHeader(RectTransform root)
+        {
+            var header = FixtureUiFactory.Panel(root, "Header", new Vector2(0, .92f), Vector2.one,
+                Vector2.zero, Vector2.zero, FixtureUiPalette.Surface);
+            var brand = FixtureUiFactory.Rect(header, "Brand", Vector2.zero, Vector2.up,
+                new Vector2(48, 0), new Vector2(147, 0));
+            TextAt(brand, "Inha Mobil", 21, true);
+            var logo = Resources.Load<Texture2D>("inha-mobil-logo");
+            if (logo != null)
+            {
+                var icon = FixtureUiFactory.Rect(header, "Brand Logo", new Vector2(0, .5f), new Vector2(0, .5f),
+                    new Vector2(10, -16), new Vector2(42, 16)).gameObject.AddComponent<RawImage>();
+                icon.texture = logo;
+                icon.raycastTarget = false;
+            }
+            var network = FixtureUiFactory.Rect(header, "Connection", Vector2.zero, Vector2.one,
+                new Vector2(150, 0), new Vector2(-117, 0));
+            connection = TextAt(network, "연결 확인 중", 12);
+            connection.alignment = TextAnchor.MiddleRight;
+            AddHeaderActions(header, 48, 8);
+        }
+
+        private void AddHeaderActions(RectTransform header, float width, float margin)
+        {
+            ClientSettingsPanel.MakeIconButton(HeaderAction(header, "Settings", width, margin + width + 4),
+                "settings", "설정", () => settingsPanel?.OpenSettings());
+            ClientSettingsPanel.MakeIconButton(HeaderAction(header, "Quit", width, margin),
+                "power", "종료", () => settingsPanel?.ConfirmQuit(), danger: true);
+        }
+
+        private static RectTransform HeaderAction(RectTransform header, string name, float width, float right) =>
+            FixtureUiFactory.Rect(header, name, new Vector2(1, .5f), new Vector2(1, .5f),
+                new Vector2(-right - width, -22), new Vector2(-right, 22));
+
         // The web dashboard grid: 64px header, 328px sidebar, 20px workspace inset,
         // 30/70/flexible/136px rows with 12px gaps. Only the live map remains transparent.
         private void BuildOperator(RectTransform root)
@@ -319,12 +350,13 @@ namespace InhaExpress.Client.Presentation
             }
             var brand = TextAt(Top(header, "Brand", 0, 64, 76, 300), "Inha Mobil", 22, true);
             brand.color = FixtureUiPalette.Blue;
-            session = TextAt(RightTop(header, "Version", 0, 80, 64, 24), $"v{Application.version}", 11);
+            AddHeaderActions(header, 54, 24);
+            session = TextAt(RightTop(header, "Version", 0, 68, 64, 148), $"v{Application.version}", 11);
             session.alignment = TextAnchor.MiddleRight; session.color = FixtureUiPalette.Muted;
             var serverUri = new Uri(map.serverUrl);
             var urls = ClientServerSettings.LanUrls(serverUri.Port);
             string address = !serverUri.IsLoopback ? map.serverUrl : urls.Length > 0 ? urls[0] : "LAN 주소 확인";
-            var serverLabel = TextAt(RightTop(header, "Server Address", 0, 400, 64, 120), "서버 " + address, 11);
+            var serverLabel = TextAt(RightTop(header, "Server Address", 0, 360, 64, 232), "서버 " + address, 11);
             serverLabel.alignment = TextAnchor.MiddleRight;
             serverLabel.color = FixtureUiPalette.Muted;
 
@@ -770,7 +802,7 @@ namespace InhaExpress.Client.Presentation
         private static void StyleDropdown(Dropdown dropdown, float height)
         {
             var background = dropdown.GetComponent<Image>();
-            background.sprite = RoundedSprite(); background.type = Image.Type.Sliced;
+            background.sprite = FixtureUiFactory.RoundedSprite(); background.type = Image.Type.Sliced;
             background.color = FixtureUiPalette.Canvas;
             var colors = dropdown.colors;
             colors.highlightedColor = new Color(.90f, .94f, 1);
@@ -786,13 +818,13 @@ namespace InhaExpress.Client.Presentation
             FixtureUiFactory.Text(arrow, "Chevron", "▾", 18, FixtureUiPalette.Muted, TextAnchor.MiddleCenter);
             dropdown.template.sizeDelta = new Vector2(0, height);
             var popup = dropdown.template.GetComponent<Image>();
-            popup.sprite = RoundedSprite(); popup.type = Image.Type.Sliced; popup.color = Color.white;
+            popup.sprite = FixtureUiFactory.RoundedSprite(); popup.type = Image.Type.Sliced; popup.color = Color.white;
             var shadow = dropdown.template.gameObject.AddComponent<Shadow>();
             shadow.effectColor = new Color(.06f, .14f, .25f, .18f); shadow.effectDistance = new Vector2(0, -3);
             var item = dropdown.itemText.GetComponentInParent<Toggle>(true);
             var itemBackground = item.targetGraphic as Image;
             if (itemBackground != null)
-            { itemBackground.sprite = RoundedSprite(); itemBackground.type = Image.Type.Sliced; itemBackground.color = Color.white; }
+            { itemBackground.sprite = FixtureUiFactory.RoundedSprite(); itemBackground.type = Image.Type.Sliced; itemBackground.color = Color.white; }
             var itemColors = item.colors;
             itemColors.normalColor = Color.white;
             itemColors.highlightedColor = new Color(.91f, .95f, 1);
@@ -813,7 +845,7 @@ namespace InhaExpress.Client.Presentation
             {
                 var track = scrollbar.GetComponent<Image>(); track.color = FixtureUiPalette.Canvas;
                 var handle = scrollbar.targetGraphic as Image;
-                if (handle != null) { handle.sprite = RoundedSprite(); handle.type = Image.Type.Sliced; handle.color = new Color(.70f, .76f, .84f); }
+                if (handle != null) { handle.sprite = FixtureUiFactory.RoundedSprite(); handle.type = Image.Type.Sliced; handle.color = new Color(.70f, .76f, .84f); }
             }
         }
 
@@ -1058,7 +1090,7 @@ namespace InhaExpress.Client.Presentation
         {
             var button = FixtureUiFactory.Button(rect, "Button", value, Color.white, out var text);
             var image = button.GetComponent<Image>();
-            image.sprite = RoundedSprite(); image.type = Image.Type.Sliced;
+            image.sprite = FixtureUiFactory.RoundedSprite(); image.type = Image.Type.Sliced;
             image.color = primary ? FixtureUiPalette.Blue : FixtureUiPalette.Canvas;
             var colors = button.colors;
             colors.normalColor = Color.white; colors.highlightedColor = new Color(.9f, .94f, 1);
@@ -1071,7 +1103,7 @@ namespace InhaExpress.Client.Presentation
         private static Image Surface(RectTransform rect, Color color, bool roundedCorners = true)
         {
             var image = rect.gameObject.AddComponent<Image>(); image.color = color; image.raycastTarget = false;
-            if (roundedCorners) { image.sprite = RoundedSprite(); image.type = Image.Type.Sliced; }
+            if (roundedCorners) { image.sprite = FixtureUiFactory.RoundedSprite(); image.type = Image.Type.Sliced; }
             return image;
         }
 
@@ -1323,30 +1355,13 @@ namespace InhaExpress.Client.Presentation
             catch (ArgumentException error) { requestStatus.text = error.Message; }
         }
 
-        private static Sprite rounded, pointSprite;
+        private static Sprite pointSprite;
         private static void Panel(Transform root, string name, float x, float y, float right, float top, Color? color = null)
         {
             var rect = FixtureUiFactory.Panel(root, name, new Vector2(x,y), new Vector2(right,top), Vector2.zero, Vector2.zero, color ?? FixtureUiPalette.Surface);
             if (name.Contains("Background") || name == "Header" || name == "Page Title") return;
-            var image=rect.GetComponent<Image>(); image.sprite=RoundedSprite(); image.type=Image.Type.Sliced;
+            var image=rect.GetComponent<Image>(); image.sprite=FixtureUiFactory.RoundedSprite(); image.type=Image.Type.Sliced;
             image.raycastTarget=false;
-        }
-
-        private static Sprite RoundedSprite()
-        {
-            if (rounded == null)
-            {
-                var texture = new Texture2D(32,32,TextureFormat.RGBA32,false);
-                texture.name = "UI rounded card";
-                for (int j=0;j<32;j++) for(int i=0;i<32;i++)
-                {
-                    float dx = Mathf.Max(8-i, i-23, 0), dy = Mathf.Max(8-j,j-23,0);
-                    texture.SetPixel(i,j,new Color(1,1,1,Mathf.Clamp01(8.5f-Mathf.Sqrt(dx*dx+dy*dy))));
-                }
-                texture.Apply();
-                rounded=Sprite.Create(texture,new Rect(0,0,32,32),Vector2.one*.5f,100,0,SpriteMeshType.FullRect,new Vector4(9,9,9,9));
-            }
-            return rounded;
         }
 
         private static Text Label(Transform root, string name, string value, int size, float x, float y, float right, float top, bool bold = false)

@@ -1,4 +1,4 @@
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || INHA_CAPTURE_VERIFICATION
 using System;
 using System.Collections;
 using System.Collections.Generic;

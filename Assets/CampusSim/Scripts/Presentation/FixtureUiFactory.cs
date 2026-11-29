@@ -9,11 +9,16 @@ namespace InhaExpress.Client.Presentation
     public static class FixtureUiPalette
     {
         public static readonly Color Ink = Hex("16233B");
+        public static readonly Color Navy = Hex("10244A");
         public static readonly Color Muted = Hex("6C7A90");
         public static readonly Color Canvas = Hex("F4F7FB", 0.96f);
         public static readonly Color Surface = Hex("FFFFFF");
         public static readonly Color Line = Hex("DDE5F0");
         public static readonly Color Blue = Hex("1677FF");
+        public static readonly Color BlueStrong = Hex("0B63E5");
+        public static readonly Color BlueWash = Hex("EAF3FF");
+        public static readonly Color DangerStrong = Hex("B42332");
+        public static readonly Color DangerWash = Hex("FFF1F2");
         public static readonly Color Green = Hex("1C9B68");
         public static readonly Color Amber = Hex("E39B22");
         public static readonly Color Red = Hex("D95757");
@@ -135,9 +140,31 @@ namespace InhaExpress.Client.Presentation
     {
         private static Font cachedFont;
         private static Font cachedBoldFont;
+        private static Sprite rounded;
         public static Font Font => cachedFont != null ? cachedFont : cachedFont = CreateFont();
         private static Font BoldFont => cachedBoldFont != null ? cachedBoldFont :
             cachedBoldFont = Resources.Load<Font>("Freesentation-Bold") ?? Font;
+
+        internal static Sprite RoundedSprite()
+        {
+            if (rounded != null) return rounded;
+            var texture = new Texture2D(32, 32, TextureFormat.RGBA32, false)
+            {
+                name = "UI rounded card",
+                wrapMode = TextureWrapMode.Clamp
+            };
+            for (int y = 0; y < 32; y++)
+                for (int x = 0; x < 32; x++)
+                {
+                    float dx = Mathf.Max(8 - x, x - 23, 0);
+                    float dy = Mathf.Max(8 - y, y - 23, 0);
+                    texture.SetPixel(x, y, new Color(1, 1, 1, Mathf.Clamp01(8.5f - Mathf.Sqrt(dx * dx + dy * dy))));
+                }
+            texture.Apply(false, true);
+            rounded = Sprite.Create(texture, new Rect(0, 0, 32, 32), Vector2.one * .5f, 100, 0,
+                SpriteMeshType.FullRect, Vector4.one * 9);
+            return rounded;
+        }
 
         public static RectTransform Rect(Transform parent, string name, Vector2 anchorMin,
             Vector2 anchorMax, Vector2 offsetMin, Vector2 offsetMax)

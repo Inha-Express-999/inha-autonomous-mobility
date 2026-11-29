@@ -13,7 +13,10 @@ namespace InhaExpress.Client.MapClient
         public string serverUrl = "http://127.0.0.1:8765";
         public string serverRoot;
         public string pythonExecutable;
+        public bool showStatus = true;
         public bool Ready { get; private set; }
+        public bool IsStarting { get; private set; }
+        public bool IsLaunchingLocalServer { get; private set; }
         public bool OwnsServer => ownedProcess != null;
         public int OwnedProcessId => ownedProcess == null ? 0 : ownedProcess.Id;
         public string Status { get; private set; } = "Not started";
@@ -21,8 +24,6 @@ namespace InhaExpress.Client.MapClient
         public bool LanEnabled { get; private set; }
         private Process ownedProcess;
         private UnityWebRequest request;
-        private bool starting;
-
         [Serializable] private sealed class Info
         {
             public string service_id, project_version, run_id, geometry_hash, listen_host;
@@ -32,37 +33,45 @@ namespace InhaExpress.Client.MapClient
 
         public IEnumerator EnsureRunning()
         {
-            if (starting || Ready) yield break;
-            starting = true;
+            if (IsStarting) yield break;
+            IsStarting = true;
+            try { yield return EnsureRunningCore(); }
+            finally
+            {
+                IsLaunchingLocalServer = false;
+                IsStarting = false;
+            }
+        }
+
+        private IEnumerator EnsureRunningCore()
+        {
+            Ready = false;
+            RunId = null;
+            LanEnabled = false;
+            Status = "Checking local PC server";
             Uri url;
             if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out url) || url.Scheme != "http" ||
                 !url.IsLoopback || url.AbsolutePath != "/")
             { Status = "Auto-start requires a loopback HTTP URL."; yield break; }
+            if (ownedProcess != null && ownedProcess.HasExited)
+            {
+                ownedProcess.Dispose();
+                ownedProcess = null;
+            }
             yield return Probe();
             if (Ready) yield break;
             // An occupied endpoint with a different service must not be replaced.
-            if (lastHttpResponse) { Status = "Port is occupied by an incompatible server: " + serverUrl; yield break; }
+            if (lastHttpResponse)
+            {
+                if (Status == "Checking local PC server")
+                    Status = "Port is occupied by an incompatible server: " + serverUrl;
+                yield break;
+            }
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+            IsLaunchingLocalServer = true;
             try
             {
-                string root = ResolveRoot(serverRoot);
-                string python = ResolvePython(root, pythonExecutable);
-                var info = new ProcessStartInfo
-                {
-                    FileName = python,
-                    Arguments = "-m campus_sim.desktop_server --parent-pipe --host 0.0.0.0 --port " + url.Port,
-                    WorkingDirectory = root,
-                    UseShellExecute = false, CreateNoWindow = true,
-                    RedirectStandardInput = true
-                };
-                string paths = Path.Combine(root, "backend", "src");
-                string localDependencies = Path.Combine(root, ".utmp", "fifo-dijkstra-deps");
-                if (Directory.Exists(localDependencies)) paths += Path.PathSeparator + localDependencies;
-                string previous = Environment.GetEnvironmentVariable("PYTHONPATH");
-                if (!string.IsNullOrEmpty(previous)) paths += Path.PathSeparator + previous;
-                info.EnvironmentVariables["PYTHONPATH"] = paths;
-                ownedProcess = Process.Start(info);
-                if (ownedProcess == null) throw new InvalidOperationException("Python process did not start.");
+                if (ownedProcess == null) LaunchServer(url.Port);
                 Status = "Starting local server (PID " + ownedProcess.Id + ")";
             }
             catch (Exception error) { Status = "Local server startup failed: " + error.Message; yield break; }
@@ -78,6 +87,29 @@ namespace InhaExpress.Client.MapClient
             Status = "Automatic local server launch is supported on Windows PC only.";
 #endif
         }
+
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+        private void LaunchServer(int port)
+        {
+            string root = ResolveRoot(serverRoot);
+            string python = ResolvePython(root, pythonExecutable);
+            var info = new ProcessStartInfo
+            {
+                FileName = python,
+                Arguments = "-m campus_sim.desktop_server --parent-pipe --host 0.0.0.0 --port " + port,
+                WorkingDirectory = root,
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true
+            };
+            string paths = Path.Combine(root, "backend", "src");
+            string localDependencies = Path.Combine(root, ".utmp", "fifo-dijkstra-deps");
+            if (Directory.Exists(localDependencies)) paths += Path.PathSeparator + localDependencies;
+            string previous = Environment.GetEnvironmentVariable("PYTHONPATH");
+            if (!string.IsNullOrEmpty(previous)) paths += Path.PathSeparator + previous;
+            info.EnvironmentVariables["PYTHONPATH"] = paths;
+            ownedProcess = Process.Start(info) ?? throw new InvalidOperationException("Python process did not start.");
+        }
+#endif
 
         private bool lastHttpResponse;
         private IEnumerator Probe()
@@ -152,7 +184,7 @@ namespace InhaExpress.Client.MapClient
 
         private void OnGUI()
         {
-            if (!Ready) GUI.Label(new Rect(12, 195, 850, 45), "PC server: " + Status);
+            if (showStatus && !Ready) GUI.Label(new Rect(12, 195, 850, 45), "PC server: " + Status);
         }
     }
 }

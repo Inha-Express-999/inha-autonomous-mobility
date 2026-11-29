@@ -25,17 +25,10 @@ public sealed class DesktopServerBuild : IPostprocessBuildWithReport
         foreach (var t in prefab.GetComponentsInChildren<Transform>(true))
             missing += GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(t.gameObject);
         if (missing != 0) throw new BuildFailedException("Vehicle prefab missing scripts: " + missing);
-        Directory.CreateDirectory(".utmp/pc-client");
-        var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
-        {
-            scenes = new[] { "Assets/CampusSim/Scenes/PC_Bootstrap.unity", "Assets/CampusSim/Scenes/CampusWorld.unity",
+        var report = MobileClientBuild.Build(".utmp/pc-client/InhaMobil.exe", BuildTarget.StandaloneWindows64,
+            mobile: false, sceneOverride: new[] { "Assets/CampusSim/Scenes/PC_Bootstrap.unity", "Assets/CampusSim/Scenes/CampusWorld.unity",
                 "Assets/CampusSim/Scenes/CampusTerrain.unity", "Assets/CampusSim/Scenes/PC_Operator.unity",
-                "Assets/CampusSim/Scenes/Mobile_Passenger.unity" },
-            locationPathName = ".utmp/pc-client/InhaMobil.exe", target = BuildTarget.StandaloneWindows64,
-            subtarget = (int)StandaloneBuildSubtarget.Player, options = BuildOptions.Development
-        });
-        if (report.summary.result != BuildResult.Succeeded)
-            throw new BuildFailedException("PC verification build failed: " + report.summary.result);
+                "Assets/CampusSim/Scenes/Mobile_Passenger.unity" }, captureVerification: true);
         UnityEngine.Debug.Log("CAMPUS_PC_BUILD_SUCCEEDED " + report.summary.outputPath);
     }
 
