@@ -1,6 +1,8 @@
 # 구현 현황
 
-프로젝트 VERSION: 0.6.7.0 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
+프로젝트 VERSION: 0.6.7.1 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
+
+2026-11-29 · 0.6.7.1 Android APK 빌드 실패 수정(IMPLEMENTED, 실기기 미검증): 루트 `VERSION`이 IL2CPP C++ 컴파일에서 표준 헤더 `<version>`을 가리던 문제를 `Il2CppVersionHeaderGuard`(IL2CPP 빌드 동안만 임시 이동·항상 복구)로 해결했다. `InhaExpress > Build > Mobile Android APK`로 `artifacts/mobile-client/InhaMobil.apk` 생성을 확인했다. Build Profiles 창 경로와 단말 설치·실행은 확인하지 않았다.
 
 2026-11-29 · 0.6.7.0 improvements-autopilot 병합(IMPLEMENTED, Unity 미검증): 0.6.3.0~0.6.6.0 실주행 안정화(정지 복구·플릿 교착 중재·차로 현 버그·전 경로 실주행 수정)와 0.6.1.0 혼잡 경로 비용을 합쳤다. 물리 운행 후보 탐색(`_route_candidates`, U턴 전이 포함)에 혼잡 판단을 다시 연결했다. 혼잡 우회 증가량 비교에는 U턴 전이 비용을 넣지 않는다. 병합 후 Unity Play 실주행은 하지 않았다.
 

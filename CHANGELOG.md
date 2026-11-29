@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 0.6.7.1 — 2026-11-29 · Android APK(IL2CPP) 빌드 실패 수정
+
+- 작업: `Assets/CampusSim/Editor/Il2CppVersionHeaderGuard.cs`를 추가했다. IL2CPP 플레이어 빌드 동안만 루트 `VERSION`을 `VERSION.il2cpp-build-hidden`으로 옮기고 성공/실패와 관계없이 되돌린다. Editor 비정상 종료 후에는 다음 스크립트 로드에서 복구한다. Build/Build Profiles 창은 `BuildPlayerWindow.RegisterBuildPlayerHandler`로, `MobileClientBuild`(메뉴 빌드)는 직접 같은 가드를 쓴다. `Docs/MOBILE_LAN_DEMO.md`의 APK 미생성 기록을 갱신했다.
+- 이유: IL2CPP는 프로젝트 루트에서 `-I"."`로 C++을 컴파일하고 Windows 파일명은 대소문자를 구분하지 않아, 루트 `VERSION`(내용 `0.6.7.0`)이 NDK libc++이 포함하는 표준 헤더 `<version>`으로 읽혔다. 그 결과 `version(1,1): error: expected unqualified-id` 등 22개 오류로 Android 빌드가 실패했다. `VERSION`은 AGENTS 규칙의 단일 버전 원본이므로 이름을 바꾸지 않았다.
+- 호환성/마이그레이션: 통신 schema·map_version·설정 schema 변경 없음. 지도 manifest는 VERSION 해시와 build_project_version만 갱신했다. Mono 스크립팅 백엔드 빌드에는 영향이 없다. 빌드 중에는 루트 `VERSION`이 잠시 없으므로 같은 시점에 이를 읽는 도구는 실패할 수 있다.
+- 검증: Unity 6000.3.21f1 재컴파일 오류 0, `InhaExpress > Build > Mobile Android APK` 빌드 성공(`artifacts/mobile-client/InhaMobil.apk`, 약 829 MB Development 빌드), 빌드 후 `VERSION` 복구 확인.
+- 미검증/한계: Build Profiles 창의 Build 버튼 경로, APK 실기기 설치·실행, Python 테스트는 실행하지 않았다.
+
 ## 0.6.7.0 — 2026-11-29 · congestion에 improvements-autopilot 병합
 
 - 작업: `improvements-autopilot`(0.6.3.0 주행 영구 정지 제거 · 0.6.4.0 차량 간 교착 해소 · 0.6.5.0 실주행 차로 현 버그·복구 독점 수정 · 0.6.6.0 전 경로 실주행 수정)을 `congestion`(0.6.1.0 혼잡 예상의 경로 비용 반영)에 병합했다.

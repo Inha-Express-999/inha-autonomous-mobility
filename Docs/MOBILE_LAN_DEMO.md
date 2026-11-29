@@ -27,7 +27,9 @@ PC에는 Python 3.11 이상 호환 런타임이 필요하다. 배포 PC에 Pytho
 - Windows 미리보기는 `--server-url=http://<PC-IP>:8765 -screen-width 390 -screen-height 844 -screen-fullscreen 0`으로 초기 주소와 크기를 지정할 수 있다.
 - iOS 단말의 최종 앱 빌드/서명/로컬 네트워크 권한은 이 Windows 환경에서 검증하지 않았다.
 
-현재 Android APK는 생성하지 못했다. 동일 Editor 버전의 공식 Android 모듈과 SDK/NDK/OpenJDK 다운로드 및 Android 설치 파일의 공급자 MD5 대조는 완료했지만, Windows 관리자 승인이 완료되지 않아 설치가 오류 1223으로 종료됐다. 취소 후 설치를 다시 요청하지 않았다. Unity Hub에서 해당 버전의 Android Build Support 설치를 관리자 권한으로 완료한 후 위 APK 빌드를 실행해야 한다. [Unity 공식 모듈 설치 안내](https://docs.unity.com/en-us/hub/hub-cli-reference#install-modules).
+2026-11-29(0.6.7.1): Android Build Support가 설치된 6000.3.21f1에서 위 메뉴로 Development APK(약 829 MB)를 생성했다. 실기기 설치·실행은 확인하지 않았다.
+
+IL2CPP는 프로젝트 루트를 작업 폴더로 두고 `-I"."`로 C++을 컴파일한다. Windows는 파일명 대소문자를 구분하지 않으므로 루트 `VERSION`이 C++ 표준 헤더 `<version>`을 가려 `version(1,1): error: expected unqualified-id`로 빌드가 실패한다. `Il2CppVersionHeaderGuard`가 IL2CPP 빌드 동안만 `VERSION`을 `VERSION.il2cpp-build-hidden`으로 옮기고 빌드 성공/실패와 관계없이 되돌린다(Editor 비정상 종료 후에는 다음 스크립트 로드 시 복구). 위 메뉴와 Build/Build Profiles 창 빌드 모두에 적용된다. 루트에 `VERSION.il2cpp-build-hidden`이 남아 있으면 빌드 중단 흔적이므로 `VERSION`으로 되돌린다.
 
 ## 연결 문제 진단
 

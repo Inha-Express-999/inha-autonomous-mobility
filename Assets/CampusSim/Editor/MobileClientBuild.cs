@@ -54,10 +54,12 @@ public static class MobileClientBuild
                 PlayerSettings.defaultScreenWidth = 390; PlayerSettings.defaultScreenHeight = 844;
                 PlayerSettings.fullScreenMode = FullScreenMode.Windowed; PlayerSettings.resizableWindow = true;
             }
-            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions { scenes = mobile ? Scenes : new[] {
-                "Assets/CampusSim/Scenes/PC_Bootstrap.unity", "Assets/CampusSim/Scenes/CampusWorld.unity",
-                "Assets/CampusSim/Scenes/CampusTerrain.unity", "Assets/CampusSim/Scenes/PC_Operator.unity" },
-                locationPathName = path, target = target, subtarget = (int)StandaloneBuildSubtarget.Player, options = BuildOptions.Development });
+            BuildReport report;
+            using (Il2CppVersionHeaderGuard.HideFor(target))
+                report = BuildPipeline.BuildPlayer(new BuildPlayerOptions { scenes = mobile ? Scenes : new[] {
+                    "Assets/CampusSim/Scenes/PC_Bootstrap.unity", "Assets/CampusSim/Scenes/CampusWorld.unity",
+                    "Assets/CampusSim/Scenes/CampusTerrain.unity", "Assets/CampusSim/Scenes/PC_Operator.unity" },
+                    locationPathName = path, target = target, subtarget = (int)StandaloneBuildSubtarget.Player, options = BuildOptions.Development });
             if (report.summary.result != BuildResult.Succeeded)
                 throw new BuildFailedException("Mobile build failed: " + report.summary.result);
             Debug.Log((mobile ? "CAMPUS_MOBILE_BUILD_SUCCEEDED " : "CAMPUS_PC_LAN_BUILD_SUCCEEDED ") + report.summary.outputPath);
