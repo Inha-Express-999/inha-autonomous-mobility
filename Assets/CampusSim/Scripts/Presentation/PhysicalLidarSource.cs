@@ -40,5 +40,10 @@ namespace InhaExpress.Client.Presentation
         public static Func<Transform, string, Bounds, IPhysicalLidarSource> Create;
         public static Func<PhysicalEnvironmentState> ReadEnvironment;
         public static Func<string, string, bool> ApplyEnvironment;
+        // COZY time of day as "HH:mm" for display only; null when no COZY sphere is active.
+        public static Func<string> ReadClock;
+        // COZY time-of-day speed (1, 1.5, 2). Never changes physics, sensors or the server run clock.
+        public static Func<float> ReadClockScale;
+        public static Func<float, bool> ApplyClockScale;
     }
 }

@@ -51,5 +51,14 @@ namespace InhaExpress.Client.Tests
             var json = Crowd().Replace("\"in_congestion_window\":true", "\"in_congestion_window\":true,\"time_override\":true");
             Assert.That(CampusCrowdOverlay.ParseCrowd(json, Hash).time_override, Is.True);
         }
+
+        [Test]
+        public void ClockSyncSendsOnlyServerTimeFormat()
+        {
+            Assert.That(CampusCrowdOverlay.IsClock("00:00"), Is.True);
+            Assert.That(CampusCrowdOverlay.IsClock("23:59"), Is.True);
+            foreach (var invalid in new[] { null, "", "9:00", "24:00", "12:60", "12-30", "+1:30", "12:3a", "12:30:00" })
+                Assert.That(CampusCrowdOverlay.IsClock(invalid), Is.False, invalid ?? "null");
+        }
     }
 }

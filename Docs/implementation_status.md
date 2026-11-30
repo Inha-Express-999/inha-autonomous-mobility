@@ -1,6 +1,6 @@
 # 구현 현황
 
-프로젝트 VERSION: 0.6.8.0 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
+프로젝트 VERSION: 0.6.9.0 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
 
 2026-11-29 · 0.6.7.1 Android APK 빌드 실패 수정(IMPLEMENTED, 실기기 미검증): 루트 `VERSION`이 IL2CPP C++ 컴파일에서 표준 헤더 `<version>`을 가리던 문제를 `Il2CppVersionHeaderGuard`(IL2CPP 빌드 동안만 임시 이동·항상 복구)로 해결했다. `InhaExpress > Build > Mobile Android APK`로 `artifacts/mobile-client/InhaMobil.apk` 생성을 확인했다. Build Profiles 창 경로와 단말 설치·실행은 확인하지 않았다.
 
@@ -17,6 +17,10 @@
 2026-11-27 · 0.6.3.0 주행 영구 정지 제거(IMPLEMENTED, 운동학 대역 VERIFIED / Unity 미검증): 방향 차로 그래프에 검증된 3점 회전 U턴 전이를 추가해 404개 중 403개 차로를 하나로 연결했고(이전 240개), 기숙사1 도로 폭을 `road_extensions.json` 보조 원본으로 채워 `lane_profiles.json`을 재생성했다. 짧은 교차로 구간 연결 곡선 판정을 탐색·실행 간 일관화했다. `OFF_ROUTE`·회전 추종 실패·3 s 내부 정지는 현재 자세에서 재계획→N점 재정렬→주행 궤적 후진 순으로 자동 복구하고, 저속 출발 보조·측방 도착 판정을 추가했다. LiDAR 위험이 3 s 지속되면 막힌 차로를 90 s 회피해 우회한다(통과하지 않음). 운동학 대역 405구간(이상/중간/강한 교란) 5 s 이상 정지 0회(최대 2.5 s), 정적 장애물 15건 중 14건 우회 도착·1건 유일 도로 차단 대기. pytest 520 통과, 기존 실패 2건 동일. Unity Play Mode 실주행은 미실행. 상세는 `Docs/ADR/0015-drive-stall-recovery.md`.
 
 2026-11-26 · main 클라이언트와 algorithms의 SQLite 복원/관제 안내를 통합했다. 상세는 [통합 기록](MAIN_RECOVERY_INTEGRATION.md)을 따른다.
+
+2026-11-30 · 0.6.5.0 PC 관제 화면 재배치(FIXTURE 아님, 표시 전용): 운행 로그·요청 대기열 통합 카드, 시연 조작 패널(배차·경로·연결 끊김·보행자·COZY 시간 배속 1x/1.5x/2x·혼잡 범례), 지도 헤더 COZY 현재 시각, 하단 바 제거로 지도 확대, 기본/전체 보기 아이콘을 지도 우하단 가로 배치로 바꿨다. 혼잡 prior는 COZY 시각에 동기화되며 운행 시계·차량 물리·센서는 1배속 그대로다. Unity 어셈블리 dotnet 빌드만 통과했고 Unity Editor 컴파일·EditMode/PlayMode 실행·실제 화면은 미검증이다.
+
+2026-11-30 · 0.6.4.0 클라이언트 시작·설정 화면: 시작 진행 상태와 서버 연결 재시도, PC·모바일 설정 및 종료 화면, 빌드·씬·렌더링 설정 변경을 반영했다. Unity 컴파일·PlayMode·실제 화면과 렌더링 성능은 미검증이다.
 
 2026-11-17 · 0.6.0.0 main 병합(IMPLEMENTED, Unity 미검증): 0.5.15.0 병합 브랜치(모바일 배정 차량 자동 포커스 + PC 기본/전체 보기)를 main에 병합하고 사용자 요청으로 프로젝트 버전을 0.6.0.0으로 올렸다. 통신 schema·map_version은 그대로다. Unity 재컴파일·PlayMode·화면 확인은 실행하지 않았다.
 

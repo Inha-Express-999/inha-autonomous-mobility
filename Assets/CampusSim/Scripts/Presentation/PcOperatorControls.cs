@@ -39,6 +39,7 @@ namespace InhaExpress.Client.Presentation
         /// <summary>True while the map view eases toward a reported world point.</summary>
         public bool IsTrackingPoint { get; private set; }
         private float originalNearClip, originalFarClip, originalFov;
+        private readonly List<TerrainData> extensionData = new List<TerrainData>();
         private readonly List<Renderer> garageDisplays = new List<Renderer>();
         private readonly Dictionary<Renderer, bool> hiddenGarageDisplays = new Dictionary<Renderer, bool>();
         public IOperatorVehicle SelectedVehicle { get; private set; }
@@ -77,6 +78,7 @@ namespace InhaExpress.Client.Presentation
             originalNearClip = output.nearClipPlane;
             originalFarClip = output.farClipPlane;
             originalFov = output.fieldOfView;
+            CreateTerrainExtensions();
             bounds = mapBounds;
             fleetMapBounds = mapBounds;
             initialCenter = mapCenter = bounds.center;
@@ -511,8 +513,49 @@ namespace InhaExpress.Client.Presentation
             if (followCamera != null) followCamera.gameObject.SetActive(false);
             if (mapCamera != null) mapCamera.gameObject.SetActive(false);
         }
+        private void CreateTerrainExtensions()
+        {
+            var sourceObject = GameObject.Find("Campus Terrain | approximate DSM relief");
+            var source = sourceObject != null ? sourceObject.GetComponent<Terrain>() : null;
+            if (source == null || source.terrainData == null) return;
+            var original = source.terrainData;
+            int resolution = original.heightmapResolution;
+            var size = original.size;
+            var sourceHeights = original.GetHeights(0, 0, resolution, resolution);
+            var parent = new GameObject("Campus terrain visual extensions").transform;
+            parent.SetParent(transform, false);
+            for (int z = -1; z <= 1; z++)
+                for (int x = -1; x <= 1; x++)
+                {
+                    if (x == 0 && z == 0) continue;
+                    var data = new TerrainData { heightmapResolution = resolution, size = size };
+                    data.terrainLayers = original.terrainLayers;
+                    var heights = new float[resolution, resolution];
+                    for (int row = 0; row < resolution; row++)
+                        for (int col = 0; col < resolution; col++)
+                        {
+                            int sourceCol = Mathf.Clamp(x * (resolution - 1) + col, 0, resolution - 1);
+                            int sourceRow = Mathf.Clamp(z * (resolution - 1) + row, 0, resolution - 1);
+                            heights[row, col] = sourceHeights[sourceRow, sourceCol];
+                        }
+                    data.SetHeights(0, 0, heights);
+                    extensionData.Add(data);
+                    var tile = Terrain.CreateTerrainGameObject(data);
+                    tile.name = $"Visual terrain extension {x},{z}";
+                    tile.transform.SetParent(parent, false);
+                    tile.transform.position = source.transform.position + new Vector3(x * size.x, 0, z * size.z);
+                    var collider = tile.GetComponent<TerrainCollider>();
+                    if (collider != null) { collider.enabled = false; Destroy(collider); }
+                    var terrain = tile.GetComponent<Terrain>();
+                    terrain.materialTemplate = source.materialTemplate;
+                    terrain.heightmapPixelError = source.heightmapPixelError;
+                    terrain.drawInstanced = source.drawInstanced;
+                    terrain.drawTreesAndFoliage = false;
+                }
+        }
         private void OnDestroy()
         {
+            foreach (var data in extensionData) if (data != null) Destroy(data);
             if (brain != null)
             {
                 if (ownsBrain) Destroy(brain);

@@ -18,6 +18,7 @@ namespace InhaExpress.Client.MapClient
         public string mapVersion;
         public ServerMapMarker[] markers = Array.Empty<ServerMapMarker>();
         public string ConnectionStatus { get; private set; } = "Offline map / vehicle control deferred";
+        public bool IsFetchingInitialState { get; private set; }
         public string LastError { get; private set; }
         public string RunId { get; private set; }
         public double SimulationTime { get; private set; }
@@ -75,9 +76,10 @@ namespace InhaExpress.Client.MapClient
                 {
                     serverUrl = ClientServerSettings.MobileUrl;
                     foreach (string argument in Environment.GetCommandLineArgs())
-                        if (argument.StartsWith("--server-url=")) serverUrl = ClientServerSettings.NormalizeUrl(argument.Substring(13));
+                        if (argument.StartsWith("--server-url=", StringComparison.Ordinal)) serverUrl = argument.Substring(13);
                     if (string.IsNullOrEmpty(serverUrl))
                     { LastError = "PC의 서버 주소를 입력하고 연결하세요."; ConnectionStatus = "Server address required"; return; }
+                    serverUrl = ClientServerSettings.NormalizeUrl(serverUrl);
                 }
                 if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var url) ||
                     (url.Scheme != "http" && url.Scheme != "https"))
@@ -93,6 +95,7 @@ namespace InhaExpress.Client.MapClient
             connection = null;
             if (activeRequest != null) { activeRequest.Abort(); activeRequest.Dispose(); activeRequest = null; }
             ConnectionStatus = "Disconnected / authored nodes retained";
+            IsFetchingInitialState = false;
             LastError = "서버 연결이 끊겼습니다. 다시 연결하는 중입니다.";
             RunId = null;
             LatestState = null;
@@ -153,6 +156,7 @@ namespace InhaExpress.Client.MapClient
                     {
                         ValidateRemote(activeRequest.downloadHandler.text);
                         verified = true;
+                        IsFetchingInitialState = true;
                         ConnectionStatus = "Map verified / awaiting shared web state";
                     }
                     else
@@ -163,6 +167,7 @@ namespace InhaExpress.Client.MapClient
                             double.IsNaN(state.time_s) || double.IsInfinity(state.time_s) || state.time_s < 0)
                             throw new ArgumentException("Invalid shared demo state.");
                         LatestState = state;
+                        IsFetchingInitialState = false;
                         RunId = state.run_id;
                         if (lastLoggedRun != RunId)
                         {
@@ -184,6 +189,7 @@ namespace InhaExpress.Client.MapClient
                 catch (Exception error)
                 {
                     verified = false;
+                    IsFetchingInitialState = false;
                     ConnectionStatus = "Offline / authored nodes retained";
                     LastError = error.Message;
                 }

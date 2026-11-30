@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -24,12 +25,14 @@ public static class MobileClientBuild
     }
 
     [MenuItem("InhaExpress/Build/Mobile Windows Preview")]
-    public static void BuildWindowsPreview() => Build(".utmp/mobile-client/InhaMobilMobile.exe", BuildTarget.StandaloneWindows64);
+    public static void BuildWindowsPreview() => Build(".utmp/mobile-client/InhaMobilMobile.exe",
+        BuildTarget.StandaloneWindows64, captureVerification: true);
 
     [MenuItem("InhaExpress/Build/PC LAN Demo")]
     public static void BuildPcDemo() => Build("artifacts/pc_lan_demo/InhaMobil.exe", BuildTarget.StandaloneWindows64, false);
 
-    private static void Build(string path, BuildTarget target, bool mobile = true)
+    internal static BuildReport Build(string path, BuildTarget target, bool mobile = true, string[] sceneOverride = null,
+        bool captureVerification = false)
     {
         if (EditorApplication.isPlayingOrWillChangePlaymode) throw new InvalidOperationException("Stop Play before building.");
         Directory.CreateDirectory(Path.GetDirectoryName(path));
@@ -54,15 +57,22 @@ public static class MobileClientBuild
                 PlayerSettings.defaultScreenWidth = 390; PlayerSettings.defaultScreenHeight = 844;
                 PlayerSettings.fullScreenMode = FullScreenMode.Windowed; PlayerSettings.resizableWindow = true;
             }
+            var scenes = sceneOverride ?? (mobile ? Scenes : new[] {
+                "Assets/CampusSim/Scenes/PC_Bootstrap.unity", "Assets/CampusSim/Scenes/CampusWorld.unity",
+                "Assets/CampusSim/Scenes/CampusTerrain.unity", "Assets/CampusSim/Scenes/PC_Operator.unity" });
             BuildReport report;
             using (Il2CppVersionHeaderGuard.HideFor(target))
-                report = BuildPipeline.BuildPlayer(new BuildPlayerOptions { scenes = mobile ? Scenes : new[] {
-                    "Assets/CampusSim/Scenes/PC_Bootstrap.unity", "Assets/CampusSim/Scenes/CampusWorld.unity",
-                    "Assets/CampusSim/Scenes/CampusTerrain.unity", "Assets/CampusSim/Scenes/PC_Operator.unity" },
-                    locationPathName = path, target = target, subtarget = (int)StandaloneBuildSubtarget.Player, options = BuildOptions.Development });
+            report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+            {
+                scenes = scenes, locationPathName = path, target = target,
+                subtarget = (int)StandaloneBuildSubtarget.Player, options = BuildOptions.None,
+                extraScriptingDefines = captureVerification ? new[] { "INHA_CAPTURE_VERIFICATION" } : Array.Empty<string>()
+            });
             if (report.summary.result != BuildResult.Succeeded)
-                throw new BuildFailedException("Mobile build failed: " + report.summary.result);
-            Debug.Log((mobile ? "CAMPUS_MOBILE_BUILD_SUCCEEDED " : "CAMPUS_PC_LAN_BUILD_SUCCEEDED ") + report.summary.outputPath);
+                throw new BuildFailedException("Client build failed: " + report.summary.result);
+            if (sceneOverride == null)
+                Debug.Log((mobile ? "CAMPUS_MOBILE_BUILD_SUCCEEDED " : "CAMPUS_PC_LAN_BUILD_SUCCEEDED ") + report.summary.outputPath);
+            return report;
         }
         finally
         {
@@ -76,10 +86,8 @@ public static class MobileClientBuild
             {
                 foreach (var pair in graphicsFiles)
                 {
-                    // Keep temporary files outside Assets so Unity does not create companion metadata.
-                    string temporary = Path.Combine("Temp", "InhaMobil-build-" + Guid.NewGuid().ToString("N"));
-                    File.WriteAllBytes(temporary, pair.Value);
-                    File.Replace(temporary, pair.Key, null);
+                    if (File.ReadAllBytes(pair.Key).SequenceEqual(pair.Value)) continue;
+                    File.WriteAllBytes(pair.Key, pair.Value);
                     AssetDatabase.ImportAsset(pair.Key, ImportAssetOptions.ForceUpdate);
                     EditorUtility.ClearDirty(AssetDatabase.LoadMainAssetAtPath(pair.Key));
                 }
