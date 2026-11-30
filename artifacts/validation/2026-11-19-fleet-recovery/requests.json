@@ -1,0 +1,80 @@
+[
+  {
+    "command_id": "fleet-20261119-0",
+    "accepted": true,
+    "request": {
+      "id": "req-00000001-7db5bf842fac",
+      "owner_id": "fleet-validation-0",
+      "service_type": "PASSENGER",
+      "status": "QUEUED",
+      "created_s": 0.0,
+      "pickup_landmark_id": "anniversary_60",
+      "dropoff_landmark_id": "biryong_plaza",
+      "pickup_stop_id": "anniversary_60_road_candidate",
+      "dropoff_stop_id": "biryong_plaza_road_candidate",
+      "service_needs": {
+        "requires_step_free": false,
+        "wheelchair_slots": 0,
+        "boarding_assistance": false
+      },
+      "party_size": 1,
+      "cargo_kg": 0.0,
+      "latest_arrival_s": null,
+      "eta_s": null,
+      "vehicle_id": null,
+      "reason": "UNKNOWN"
+    }
+  },
+  {
+    "command_id": "fleet-20261119-1",
+    "accepted": true,
+    "request": {
+      "id": "req-00000002-7813f99b5ce2",
+      "owner_id": "fleet-validation-1",
+      "service_type": "PASSENGER",
+      "status": "QUEUED",
+      "created_s": 0.0,
+      "pickup_landmark_id": "anniversary_60",
+      "dropoff_landmark_id": "biryong_plaza",
+      "pickup_stop_id": "anniversary_60_road_candidate",
+      "dropoff_stop_id": "biryong_plaza_road_candidate",
+      "service_needs": {
+        "requires_step_free": false,
+        "wheelchair_slots": 0,
+        "boarding_assistance": false
+      },
+      "party_size": 1,
+      "cargo_kg": 0.0,
+      "latest_arrival_s": null,
+      "eta_s": null,
+      "vehicle_id": null,
+      "reason": "UNKNOWN"
+    }
+  },
+  {
+    "command_id": "fleet-20261119-2",
+    "accepted": true,
+    "request": {
+      "id": "req-00000003-32e67534f468",
+      "owner_id": "fleet-validation-2",
+      "service_type": "PASSENGER",
+      "status": "QUEUED",
+      "created_s": 0.0,
+      "pickup_landmark_id": "anniversary_60",
+      "dropoff_landmark_id": "biryong_plaza",
+      "pickup_stop_id": "anniversary_60_road_candidate",
+      "dropoff_stop_id": "biryong_plaza_road_candidate",
+      "service_needs": {
+        "requires_step_free": false,
+        "wheelchair_slots": 0,
+        "boarding_assistance": false
+      },
+      "party_size": 1,
+      "cargo_kg": 0.0,
+      "latest_arrival_s": null,
+      "eta_s": null,
+      "vehicle_id": null,
+      "reason": "UNKNOWN"
+    }
+  }
+]

@@ -176,7 +176,8 @@ def map_presentation(service, root):
 
 
 class DemoSession:
-    def __init__(self, factory: Callable = MobilityService.from_osm_map, wall_clock=monotonic):
+    def __init__(self, factory: Callable = MobilityService.from_osm_map, wall_clock=monotonic, recovery_path=None):
+        self.recovery = None
         self.lock = RLock()
         self.factory = factory
         self.wall_clock = wall_clock
@@ -193,6 +194,10 @@ class DemoSession:
         self.crowd = CrowdPrior.from_service(self.service, self.root)
         self.crowd_routing = self.crowd.config.routing.enabled
         self._attach_crowd_routing()
+        if recovery_path is not None:
+            from campus_sim.recovery import RecoveryStore
+            self.recovery = RecoveryStore(recovery_path)
+            self.recovery.restore(self)
 
     def _attach_crowd_routing(self):
         """Global route search reads the prior through the service (AGENTS §6/§8)."""
@@ -209,6 +214,37 @@ class DemoSession:
         # Cached physical feasibility estimates were planned with the old costs.
         self.physical_dispatch.estimates.clear()
         self.physical_dispatch.retry_at = 0.0
+
+    def checkpoint(self):
+        if self.recovery is not None:
+            self.recovery.save(self)
+
+    def ensure_recovery(self):
+        if self.recovery is not None:
+            self.recovery.healthy()
+
+    def recovery_state(self):
+        store = self.recovery
+        if store is None:
+            return {"status": "DISABLED", "enabled": False, "restored_requests": 0, "pending_vehicles": []}
+        status = "STORAGE_FAILED" if store.failed else "READY"
+        pending = []
+        if not store.failed:
+            for job in self.physical_dispatch.jobs.values():
+                if job.request_id not in store.restored_request_ids or job.returned:
+                    continue
+                vehicle = self.physical.vehicles.get(job.vehicle_id)
+                if vehicle is None or not self.physical_dispatch._fresh(vehicle, self.physical.clock()):
+                    status = "WAITING_OBSERVATION"
+                    pending.append(job.vehicle_id)
+                elif not vehicle.mission_id or vehicle.mission_id != job.mission_id or job.reason:
+                    if status != "WAITING_OBSERVATION":
+                        status = "WAITING_REPLAN"
+                    pending.append(job.vehicle_id)
+            if status == "READY" and store.restored_request_ids:
+                status = "RESTORED"
+        return {"status": status, "enabled": True, "restored_requests": len(store.restored_request_ids),
+                "pending_vehicles": sorted(set(pending))}
 
     def crowd_state(self):
         """PC/web-only prior snapshot; mobile clients must not subscribe (AGENTS §11/§13)."""
@@ -261,8 +297,13 @@ class DemoSession:
     def state(self):
         with self.lock:
             service = self.service
-            service.step()
-            self.physical_dispatch.step()
+            if not (self.recovery and self.recovery.failed):
+                service.step()
+                try:
+                    self.physical_dispatch.step()
+                except ValueError:
+                    if not (self.recovery and self.recovery.failed):
+                        raise
             now = service._time_s
             active = {t.vehicle_id: t for t in service.trips.values() if not t.returned}
             vehicles = []
@@ -379,6 +420,7 @@ class DemoSession:
                 "planner": service.route_algorithm,
                 "crowd_routing": self.crowd_routing,
                 "dispatch": service.dispatch_algorithm,
+                "recovery": self.recovery_state(),
                 "physical_dispatch": service.dispatch_algorithm,
                 "physical_dispatch_diagnostics": dict(self.physical_dispatch.diagnostics),
                 "map_version": service.graph.map_version,
@@ -400,8 +442,14 @@ class DemoSession:
 
     def advance(self):
         with self.lock:
+            if self.recovery and self.recovery.failed:
+                return
             self.service.step()
-            self.physical_dispatch.step()
+            try:
+                self.physical_dispatch.step()
+            except ValueError:
+                if not (self.recovery and self.recovery.failed):
+                    raise
 
     def events(self, now):
         result = []
@@ -509,12 +557,15 @@ class DemoSession:
 
     def submit(self, command: CreateRequest):
         with self.lock:
-            ack = self.service.create_request(command, external_execution=bool(self.physical.vehicles))
+            self.ensure_recovery()
+            ack = self.service.create_request(command, external_execution=self.recovery is not None or bool(self.physical.vehicles))
             self.physical_dispatch.step()
             return ack
 
     def scenario(self, name):
         with self.lock:
+            if self.recovery is not None:
+                raise ValueError("Virtual scenarios are disabled with physical recovery")
             self.clock.read()
             self.clock.paused = True
             destinations = (
@@ -541,6 +592,7 @@ class DemoSession:
 
     def reset(self):
         with self.lock:
+            self.ensure_recovery()
             planner = self.service.route_algorithm
             dispatch = self.service.dispatch_algorithm
             self.clock = SimulationClock(self.wall_clock)

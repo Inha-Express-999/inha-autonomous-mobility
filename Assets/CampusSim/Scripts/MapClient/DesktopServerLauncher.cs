@@ -22,6 +22,48 @@ namespace InhaExpress.Client.MapClient
         private Process ownedProcess;
         private UnityWebRequest request;
         private bool starting;
+        private ProcessStartInfo launchInfo;
+        private string launchUrl;
+        public bool Busy => starting;
+        public bool CanControlServer => launchInfo != null;
+        public bool OwnedServerRunning => ownedProcess != null && !ownedProcess.HasExited;
+        public string ControlStatus { get; private set; } = "";
+
+        public IEnumerator ToggleServerConnection()
+        {
+            if (starting || !CanControlServer) yield break;
+            starting = true;
+            try
+            {
+                if (OwnedServerRunning)
+                {
+                    ControlStatus = "서버 종료 중 · 차량 제동 대기";
+                    bool sent = false;
+                    try
+                    {
+                        ownedProcess.StandardInput.WriteLine("shutdown");
+                        ownedProcess.StandardInput.Flush();
+                        sent = true;
+                    }
+                    catch (Exception error) { ControlStatus = "서버 종료 실패: " + error.Message; }
+                    if (!sent) yield break;
+                    double deadline = Time.realtimeSinceStartupAsDouble + 10;
+                    while (OwnedServerRunning && Time.realtimeSinceStartupAsDouble < deadline)
+                        yield return new WaitForSecondsRealtime(.1f);
+                    if (OwnedServerRunning) { ControlStatus = "서버 종료 지연 · 중복 실행하지 않음"; yield break; }
+                    Ready = false;
+                    ControlStatus = "서버 끊김 · 제동 유지 · 서버 복구 가능";
+                }
+                else
+                {
+                    Ready = false;
+                    ControlStatus = "서버 복구 중 · 저장 상태 읽기";
+                    yield return StartOrReuse();
+                    ControlStatus = Ready ? "서버 재연결 · 새 차량 관측 후 운행 복원" : "서버 복구 실패 · " + Status;
+                }
+            }
+            finally { starting = false; }
+        }
 
         [Serializable] private sealed class Info
         {
@@ -34,6 +76,15 @@ namespace InhaExpress.Client.MapClient
         {
             if (starting || Ready) yield break;
             starting = true;
+            try { yield return StartOrReuse(); }
+            finally { starting = false; }
+        }
+
+        private IEnumerator StartOrReuse()
+        {
+            if (ownedProcess != null && ownedProcess.HasExited)
+            { ownedProcess.Dispose(); ownedProcess = null; }
+            if (launchInfo != null) serverUrl = launchUrl;
             Uri url;
             if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out url) || url.Scheme != "http" ||
                 !url.IsLoopback || url.AbsolutePath != "/")
@@ -42,26 +93,39 @@ namespace InhaExpress.Client.MapClient
             if (Ready) yield break;
             // An occupied endpoint with a different service must not be replaced.
             if (lastHttpResponse) { Status = "Port is occupied by an incompatible server: " + serverUrl; yield break; }
+            if (OwnedServerRunning) { Status = "Owned server is still running; refusing a duplicate process."; yield break; }
 #if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
             try
             {
-                string root = ResolveRoot(serverRoot);
-                string python = ResolvePython(root, pythonExecutable);
-                var info = new ProcessStartInfo
+                if (launchInfo == null)
                 {
-                    FileName = python,
-                    Arguments = "-m campus_sim.desktop_server --parent-pipe --host 0.0.0.0 --port " + url.Port,
-                    WorkingDirectory = root,
-                    UseShellExecute = false, CreateNoWindow = true,
-                    RedirectStandardInput = true
-                };
-                string paths = Path.Combine(root, "backend", "src");
-                string localDependencies = Path.Combine(root, ".utmp", "fifo-dijkstra-deps");
-                if (Directory.Exists(localDependencies)) paths += Path.PathSeparator + localDependencies;
-                string previous = Environment.GetEnvironmentVariable("PYTHONPATH");
-                if (!string.IsNullOrEmpty(previous)) paths += Path.PathSeparator + previous;
-                info.EnvironmentVariables["PYTHONPATH"] = paths;
-                ownedProcess = Process.Start(info);
+                    string root = ResolveRoot(serverRoot);
+                    string python = ResolvePython(root, pythonExecutable);
+                    var info = new ProcessStartInfo
+                    {
+                        FileName = python,
+                        Arguments = "-m campus_sim.desktop_server --parent-pipe --host 0.0.0.0 --port " + url.Port,
+                        WorkingDirectory = root,
+                        UseShellExecute = false, CreateNoWindow = true,
+                        RedirectStandardInput = true
+                    };
+                    string paths = Path.Combine(root, "backend", "src");
+                    string localDependencies = Path.Combine(root, ".utmp", "fifo-dijkstra-deps");
+                    if (Directory.Exists(localDependencies)) paths += Path.PathSeparator + localDependencies;
+                    string previous = Environment.GetEnvironmentVariable("PYTHONPATH");
+                    if (!string.IsNullOrEmpty(previous)) paths += Path.PathSeparator + previous;
+                    info.EnvironmentVariables["PYTHONPATH"] = paths;
+                    // Keep a stable checkpoint across Play sessions; never reset it at startup.
+                    string database = Environment.GetEnvironmentVariable("CAMPUS_SIM_RECOVERY_DB");
+                    if (string.IsNullOrWhiteSpace(database))
+                        database = Application.isEditor ? Path.Combine(root, "tmp", "pc-auto-recovery.db") :
+                            Path.Combine(Application.persistentDataPath, "pc-auto-recovery.db");
+                    else if (!Path.IsPathRooted(database)) database = Path.Combine(root, database);
+                    info.EnvironmentVariables["CAMPUS_SIM_RECOVERY_DB"] = Path.GetFullPath(database);
+                    launchInfo = info;
+                    launchUrl = serverUrl;
+                }
+                ownedProcess = Process.Start(launchInfo);
                 if (ownedProcess == null) throw new InvalidOperationException("Python process did not start.");
                 Status = "Starting local server (PID " + ownedProcess.Id + ")";
             }

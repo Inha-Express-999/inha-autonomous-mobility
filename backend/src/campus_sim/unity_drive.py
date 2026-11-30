@@ -684,6 +684,7 @@ class UnityDriveSession:
     yield_max_backoffs = 8
 
     def observation(self, vehicle_id, token, ego: EgoObservation):
+        self.session.ensure_recovery()
         response = self._observe(vehicle_id, token, ego)
         vehicle = self.vehicles[vehicle_id]
         now = self.clock()

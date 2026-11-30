@@ -1,0 +1,8 @@
+Unity 6000.3.21f1 Roslyn; existing Bee reference assemblies, integrated sources.
+Assembly-CSharp: exit 0
+InhaExpress.Client.MapClient: exit 0
+InhaExpress.Client.Presentation: exit 0
+InhaExpress.Client.Tests.EditMode: exit 0
+InhaExpress.Client.Tests.PlayMode: exit 0
+InhaExpress.Simulation: exit 0
+LFS: 238 files SHA256 verified against origin/main.

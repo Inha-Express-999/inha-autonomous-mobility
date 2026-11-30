@@ -46,6 +46,9 @@ namespace InhaExpress.Client.Tests
             DesktopServerLauncher launcher = null;
             GameObject reuseObject = null;
             int serverPid = 0;
+            string previousDatabase = Environment.GetEnvironmentVariable("CAMPUS_SIM_RECOVERY_DB");
+            Environment.SetEnvironmentVariable("CAMPUS_SIM_RECOVERY_DB",
+                Path.GetFullPath(Path.Combine("tmp", "desktop-live-" + Guid.NewGuid().ToString("N") + ".db")));
             try
             {
                 yield return EditorSceneManager.LoadSceneAsyncInPlayMode(paths[0], new LoadSceneParameters(LoadSceneMode.Additive));
@@ -151,6 +154,7 @@ namespace InhaExpress.Client.Tests
             }
             finally
             {
+                Environment.SetEnvironmentVariable("CAMPUS_SIM_RECOVERY_DB", previousDatabase);
                 if (reuseObject) UnityEngine.Object.DestroyImmediate(reuseObject);
                 if (bootstrap) UnityEngine.Object.DestroyImmediate(bootstrap.gameObject);
             }

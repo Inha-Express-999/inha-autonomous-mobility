@@ -1,6 +1,6 @@
 # 구현 현황
 
-프로젝트 VERSION: 0.6.7.1 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
+프로젝트 VERSION: 0.6.8.0 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
 
 2026-11-29 · 0.6.7.1 Android APK 빌드 실패 수정(IMPLEMENTED, 실기기 미검증): 루트 `VERSION`이 IL2CPP C++ 컴파일에서 표준 헤더 `<version>`을 가리던 문제를 `Il2CppVersionHeaderGuard`(IL2CPP 빌드 동안만 임시 이동·항상 복구)로 해결했다. `InhaExpress > Build > Mobile Android APK`로 `artifacts/mobile-client/InhaMobil.apk` 생성을 확인했다. Build Profiles 창 경로와 단말 설치·실행은 확인하지 않았다.
 
@@ -16,11 +16,15 @@
 
 2026-11-27 · 0.6.3.0 주행 영구 정지 제거(IMPLEMENTED, 운동학 대역 VERIFIED / Unity 미검증): 방향 차로 그래프에 검증된 3점 회전 U턴 전이를 추가해 404개 중 403개 차로를 하나로 연결했고(이전 240개), 기숙사1 도로 폭을 `road_extensions.json` 보조 원본으로 채워 `lane_profiles.json`을 재생성했다. 짧은 교차로 구간 연결 곡선 판정을 탐색·실행 간 일관화했다. `OFF_ROUTE`·회전 추종 실패·3 s 내부 정지는 현재 자세에서 재계획→N점 재정렬→주행 궤적 후진 순으로 자동 복구하고, 저속 출발 보조·측방 도착 판정을 추가했다. LiDAR 위험이 3 s 지속되면 막힌 차로를 90 s 회피해 우회한다(통과하지 않음). 운동학 대역 405구간(이상/중간/강한 교란) 5 s 이상 정지 0회(최대 2.5 s), 정적 장애물 15건 중 14건 우회 도착·1건 유일 도로 차단 대기. pytest 520 통과, 기존 실패 2건 동일. Unity Play Mode 실주행은 미실행. 상세는 `Docs/ADR/0015-drive-stall-recovery.md`.
 
+2026-11-26 · main 클라이언트와 algorithms의 SQLite 복원/관제 안내를 통합했다. 상세는 [통합 기록](MAIN_RECOVERY_INTEGRATION.md)을 따른다.
+
 2026-11-17 · 0.6.0.0 main 병합(IMPLEMENTED, Unity 미검증): 0.5.15.0 병합 브랜치(모바일 배정 차량 자동 포커스 + PC 기본/전체 보기)를 main에 병합하고 사용자 요청으로 프로젝트 버전을 0.6.0.0으로 올렸다. 통신 schema·map_version은 그대로다. Unity 재컴파일·PlayMode·화면 확인은 실행하지 않았다.
 
 2026-11-17 · 0.5.15.0 mobile-client·pc-client-multi-camera-view 병합(IMPLEMENTED, Unity 미검증): 0.5.13.0 모바일 배정 차량 자동 포커스(`TrackMapPoint`, 모바일 "전체" 버튼 제거)와 0.5.14.0 PC 기본/전체 보기를 한 브랜치에 모았다. `PcOperatorControls.LateUpdate`는 차량 추적·지점 추적·전체 보기 칸 갱신을 모두 수행한다. Unity 재컴파일·PlayMode·화면 확인은 병합 후 실행하지 않았다.
 
 2026-11-17 · 0.5.14.0 PC 지도 기본/전체 보기(IMPLEMENTED, 화면 미검증): 운행 지도 오른쪽 위에 기본/전체 전환을 추가했다. 기본은 기존 운영 지도·선택 차량 추적 그대로이고, 전체는 지도 영역을 차량 ID 순으로 나눠 차량별 추적 카메라(V01~V03)를 나란히 보여 준다. 전체에서는 지도 투영 오버레이(차량 핀·경로 선·혼잡 예상)를 숨기고 칸마다 차량 상태·속도 배지를 표시하며, 휠은 공통 추적 거리만 바꾼다. 선택·추적 상태와 차량 Transform·센서·주행 명령은 건드리지 않는다. 식생 표시 거리는 전체 보기 카메라 위치도 함께 고려한다. Unity 6000.3.21f1 Roslyn으로 변경 어셈블리 6개 컴파일 오류 0건. PlayMode 시험(`FleetViewShowsEveryVehicleSideBySideAndRestoresTheSingleView`) 실행, 실제 화면 확인, 카메라 3대 동시 렌더링의 FPS·배치 수 측정은 하지 않았다.
+
+2026-11-16 · SQLite 물리 운송 복원: 명시적 저장 옵션, 새 관측 후 같은 구간 재계획, 저장 장애 시 제어 거부를 추가했다. 관련 Python 58개 통과 및 실제 Unity 서버 종료 후 동일 요청 완료/차고 복귀 1회 확인. Docs/SERVER_RECOVERY.md 참고. 자동 서버 재기동·다중 서버·모바일 복원은 미구현/미검증.
 
 2026-11-09 · 0.5.5.0 LiDAR 지면 분리: PC 차량이 physical protocol 6으로 360×7 원시 거리 영상(`ranges_mm`)·채널 고각·센서 오프셋·WheelCollider 접지 평면만 보내고, Python `lidar_ground`가 열별 경사 연속성과 같은 채널 거리 불연속으로 지면/장애물을 나눈다. Unity 지면 평면 필터·`hit.normal`·`entity_class`는 제어 경로에서 제외했다. 합성 언덕/요철에서 오검출 0, 보행자 크기 12m 이상 검출은 합성 고정 데이터 결과이며 실제 캠퍼스 주행 검증은 하지 않았다. 언덕 위 낮고 넓은 장애물은 7.6m에서야 보이는 수직 분해능 한계가 있다. 정석학술정보관→60주년 현장 재현에서 찾은 회전 중 반경 정지(연석)와 교차로 회전 시 직진 sweep 오판을 회전 호 차체 궤적·경로 corridor 검사로 고쳤고, 수정 후 PC Play 실주행 2회 모두 해당 구간 정지 0회였다. 상세는 `Docs/ADR/0014-lidar-raw-range-protocol6.md`.
 

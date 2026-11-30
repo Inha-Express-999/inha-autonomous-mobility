@@ -1,3 +1,3 @@
 """Inha autonomous campus mobility service."""
 
-__version__ = "0.6.7.1"
+__version__ = "0.6.8.0"

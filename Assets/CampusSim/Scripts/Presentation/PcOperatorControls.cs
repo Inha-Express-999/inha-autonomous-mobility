@@ -30,7 +30,7 @@ namespace InhaExpress.Client.Presentation
         private float heightVelocity;
         private Vector3 mapCenter, initialCenter;
         private float mapYaw, mapPitch = 65, fit, mapZoom = 1, followDistance = 8;
-        private Bounds bounds;
+        private Bounds bounds, fleetMapBounds;
         private bool initialized;
         private bool panGesture, rotateGesture;
         private Vector3 trackedPoint, trackVelocity;
@@ -48,7 +48,7 @@ namespace InhaExpress.Client.Presentation
         public CinemachineCamera FollowCamera => followCamera;
         public IEnumerable<IOperatorVehicle> Vehicles => vehicles.Values;
 
-        // "전체" view: one chase camera per vehicle, side by side inside the map viewport.
+        // "전체" view: campus overview followed by one chase camera per vehicle.
         // Presentation only; the selection/follow state underneath is left untouched.
         private sealed class FleetPane
         {
@@ -60,6 +60,8 @@ namespace InhaExpress.Client.Presentation
         }
         private const int MaxFleetPanes = 3;
         private readonly List<FleetPane> fleetPanes = new List<FleetPane>();
+        private Camera overviewCamera;
+        public Camera OverviewCamera => overviewCamera;
         private float fleetDistance = 8;
         private bool outputEnabledBeforeFleet;
         public bool FleetView { get; private set; }
@@ -76,6 +78,7 @@ namespace InhaExpress.Client.Presentation
             originalFarClip = output.farClipPlane;
             originalFov = output.fieldOfView;
             bounds = mapBounds;
+            fleetMapBounds = mapBounds;
             initialCenter = mapCenter = bounds.center;
             fit = fittedSize;
             initialPitch = mapPitch = pitch;
@@ -139,6 +142,12 @@ namespace InhaExpress.Client.Presentation
             UpdateFollowDistance();
             initialized = true;
             ApplyMapPose();
+        }
+
+        public void SetFleetMapBounds(Bounds serviceBounds)
+        {
+            if (serviceBounds.size.x > 0 && serviceBounds.size.z > 0)
+                fleetMapBounds = serviceBounds;
         }
 
         public bool HasVehicle(string id) => id != null && vehicles.TryGetValue(id, out var v) &&
@@ -286,12 +295,12 @@ namespace InhaExpress.Client.Presentation
         private void UpdateFleetPanes(bool reset)
         {
             var area = output.rect;
-            float width = area.width / fleetPanes.Count;
+            float width = area.width / (fleetPanes.Count + 1);
             for (int i = 0; i < fleetPanes.Count; i++)
             {
                 var pane = fleetPanes[i];
                 if (pane.camera == null) continue;
-                var rect = new Rect(area.x + width * i, area.y, width, area.height);
+                var rect = new Rect(area.x + width * (i + 1), area.y, width, area.height);
                 if (pane.camera.rect != rect) pane.camera.rect = rect;
                 // A destroyed vehicle keeps its last view rather than leaving the pane uncleared.
                 if (pane.vehicle is Component component && component == null || pane.vehicle.VehicleTransform == null) continue;
@@ -300,6 +309,45 @@ namespace InhaExpress.Client.Presentation
                 var aim = pane.position + Vector3.up * .6f - eye;
                 pane.camera.transform.SetPositionAndRotation(eye, Quaternion.LookRotation(aim, Vector3.up));
             }
+        }
+
+        // One additional PC-only camera, shared by the inset and the fleet map pane.
+        // No extra sensor rendering or writes to vehicle transforms.
+        private void UpdateOverviewCamera()
+        {
+            if (!initialized || output == null) return;
+            bool visible = FleetView || IsFollowing;
+            if (!visible) { if (overviewCamera != null) overviewCamera.enabled = false; return; }
+            if (overviewCamera == null)
+            {
+                var rig = new GameObject("PC overview inset");
+                rig.transform.SetParent(transform, false);
+                overviewCamera = rig.AddComponent<Camera>();
+                overviewCamera.CopyFrom(output);
+                overviewCamera.targetTexture = null;
+                overviewCamera.orthographic = true;
+                overviewCamera.nearClipPlane = .1f;
+                overviewCamera.farClipPlane = 2500;
+                overviewCamera.depth = output.depth + 1;
+                overviewCamera.allowHDR = false;
+                overviewCamera.allowMSAA = false;
+            }
+            var area = output.rect;
+            // Fixed north-up campus coverage makes a vehicle's location legible.
+            float insetHeight = area.height * .72f;
+            float insetWidth = Mathf.Min(area.width * .27f, insetHeight * Screen.height / Mathf.Max(1, Screen.width));
+            overviewCamera.rect = FleetView
+                ? new Rect(area.x, area.y, area.width / (fleetPanes.Count + 1), area.height)
+                : new Rect(area.x + area.width * .01f, area.yMax - insetHeight - area.height * .025f, insetWidth, insetHeight);
+            overviewCamera.ResetAspect();
+            overviewCamera.orthographicSize = FleetView ? Mathf.Max(fleetMapBounds.size.z * .5f,
+                fleetMapBounds.size.x * .5f / Mathf.Max(.01f, overviewCamera.aspect)) * 1.06f : 65f;
+            var center = FleetView ? fleetMapBounds.center : initialCenter;
+            if (!FleetView && SelectedVehicle?.VehicleTransform != null)
+                center = SelectedVehicle.VehicleTransform.position;
+            overviewCamera.transform.SetPositionAndRotation(center + Vector3.up * 1000,
+                Quaternion.Euler(90, 0, 0));
+            overviewCamera.enabled = true;
         }
 
         private bool IsFleetCamera(Camera camera)
@@ -370,6 +418,7 @@ namespace InhaExpress.Client.Presentation
                 ApplyMapPose();
             }
             if (FleetView) UpdateFleetPanes(false);
+            UpdateOverviewCamera();
         }
 
         private void UpdateStabilizedTarget(bool reset)
@@ -457,6 +506,7 @@ namespace InhaExpress.Client.Presentation
             RenderPipelineManager.endCameraRendering -= EndFollowView;
             RestoreGarageDisplays();
             SetFleetView(false);
+            if (overviewCamera != null) overviewCamera.enabled = false;
             if (brain != null && ownsBrain) brain.enabled = false;
             if (followCamera != null) followCamera.gameObject.SetActive(false);
             if (mapCamera != null) mapCamera.gameObject.SetActive(false);
@@ -477,6 +527,7 @@ namespace InhaExpress.Client.Presentation
             if (followCamera != null) Destroy(followCamera.gameObject);
             if (mapCamera != null) Destroy(mapCamera.gameObject);
             if (stabilizedTarget != null) Destroy(stabilizedTarget.gameObject);
+            if (overviewCamera != null) Destroy(overviewCamera.gameObject);
             foreach (var pane in fleetPanes)
                 if (pane.camera != null)
                 {

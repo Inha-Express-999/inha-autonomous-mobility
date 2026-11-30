@@ -1,5 +1,7 @@
 # PC 클라이언트와 로컬 서버 동시 실행
 
+2026-11-26: PC가 자동 실행한 서버는 저장·복구 모드를 기본 사용한다. Editor DB는 프로젝트 `tmp/pc-auto-recovery.db`, Windows Player는 사용자 저장 폴더(`Application.persistentDataPath`)의 `pc-auto-recovery.db`다. 기존 DB를 초기화하지 않는다. 환경변수 `CAMPUS_SIM_RECOVERY_DB`가 우선하며 상대 경로는 server root 기준이다. 이미 실행 중인 서버의 저장 모드는 변경하지 않는다. 저장 실패·손상·지도 불일치 시 메모리 모드로 우회하지 않는다. [복구 안내](SERVER_RECOVERY.md) 참조.
+
 2026-10-29 미커밋 모바일 LAN 연결: 최신 작업 트리의 PC 소유 서버는 `0.0.0.0:8765`로 수신하고 PC는 계속 loopback으로 접속한다. 기존 Unity 모바일 씬의 주소 입력·호출·상태 표시와 단말 빌드/방화벽 안내는 [Unity 모바일 LAN 시연](MOBILE_LAN_DEMO.md)을 따른다. 아래 0.4.6.0 검증 기록의 loopback 전용/모바일 미연결 설명은 당시 범위다.
 
 프로젝트 0.4.6.0 · 2026-10-23
