@@ -38,6 +38,27 @@ namespace InhaExpress.Client.Presentation
             public CrowdZone[] zones;
         }
         [Serializable] private sealed class CrowdTimeCommand { public string action; }
+        [Serializable] private sealed class CrowdTimeSet { public string action = "set", time_of_day; }
+        // Resend at most this often while COZY and the server's prior time disagree.
+        private const float ClockSyncRetrySeconds = 2;
+        private float nextClockSync;
+
+        /// <summary>
+        /// Display clock ("HH:mm") the crowd prior follows, e.g. COZY's time of day. Null or
+        /// unavailable leaves the server's configured prior time untouched.
+        /// </summary>
+        public Func<string> ClockSource { get; set; }
+
+        /// <summary>True when the latest prior snapshot is at the clock source's minute.</summary>
+        public bool ClockSynced
+        {
+            get
+            {
+                string clock = ReadValidClock();
+                return clock != null && IsFresh && latest.time_override && latest.time_of_day != null &&
+                    latest.time_of_day.StartsWith(clock, StringComparison.Ordinal);
+            }
+        }
         [Serializable] public sealed class CrowdRoad
         {
             public string road_id, level, zone_id, reason;
@@ -93,7 +114,7 @@ namespace InhaExpress.Client.Presentation
                 string time = latest.time_of_day != null && latest.time_of_day.Length >= 5 ? latest.time_of_day.Substring(0, 5) : "—";
                 string window = latest.in_congestion_window ? "혼잡 시간대" : "평시";
                 string count = HighlightedRoads > 0 ? HighlightedRoads + "개 구간" : "혼잡 구간 없음";
-                string source = latest.time_override ? "혼잡 시각 " : "";
+                string source = ClockSynced ? "현재 시각 " : latest.time_override ? "지정 시각 " : "기본 시각 ";
                 return $"{source}{time} 예상 {window} · {count} · 시간대 추정(실측 아님)";
             }
         }
@@ -184,26 +205,50 @@ namespace InhaExpress.Client.Presentation
                         catch (ArgumentException) { latest = null; }
                     }
                 }
+                // Follow the display clock: resend whenever the prior's minute differs
+                // (clock advanced, web override, or a new server run reset the prior).
+                string clock = ReadValidClock();
+                if (clock != null && IsFresh && !ClockSynced && Time.unscaledTime >= nextClockSync)
+                {
+                    nextClockSync = Time.unscaledTime + ClockSyncRetrySeconds;
+                    yield return SendTime(JsonUtility.ToJson(new CrowdTimeSet { time_of_day = clock }), "시각 동기화 실패");
+                }
                 yield return new WaitForSecondsRealtime(1);
             }
         }
+
+        private string ReadValidClock()
+        {
+            string clock = ClockSource?.Invoke();
+            return IsClock(clock) ? clock : null;
+        }
+
+        /// <summary>Accepts only "HH:mm" within one day, the server's set format.</summary>
+        public static bool IsClock(string value) =>
+            value != null && value.Length == 5 && value[2] == ':' &&
+            int.TryParse(value.Substring(0, 2), out int hours) && hours >= 0 && hours < 24 &&
+            char.IsDigit(value[0]) && char.IsDigit(value[1]) && char.IsDigit(value[3]) && char.IsDigit(value[4]) &&
+            int.TryParse(value.Substring(3, 2), out int minutes) && minutes >= 0 && minutes < 60;
 
         /// <summary>
         /// Moves only the crowd prior's time of day ("next_peak" or "reset").
         /// The simulation clock, vehicles and sensor timing are unchanged.
         /// </summary>
-        public IEnumerator ChangeTime(string action)
+        public IEnumerator ChangeTime(string action) =>
+            SendTime(JsonUtility.ToJson(new CrowdTimeCommand { action = action }), "시각 변경 실패");
+
+        private IEnumerator SendTime(string json, string failure)
         {
             if (changingTime || map == null) yield break;
             changingTime = true;
             using (var request = new UnityWebRequest(map.serverUrl.TrimEnd('/') + "/v1/demo/crowd/time", "POST"))
             {
-                request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(JsonUtility.ToJson(new CrowdTimeCommand { action = action })));
+                request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(json));
                 request.downloadHandler = new DownloadHandlerBuffer(); request.timeout = 5;
                 request.SetRequestHeader("Content-Type", "application/json");
                 yield return request.SendWebRequest();
                 timeError = null;
-                if (request.result != UnityWebRequest.Result.Success) timeError = "시각 변경 실패";
+                if (request.result != UnityWebRequest.Result.Success) timeError = failure;
                 else
                 {
                     try

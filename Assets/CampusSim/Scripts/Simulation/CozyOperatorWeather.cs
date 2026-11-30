@@ -71,6 +71,14 @@ namespace InhaExpress.Client.Simulation
             }
         }
 
+        /// <summary>COZY's visual time of day ("HH:mm"); not the simulation or crowd prior clock.</summary>
+        public static string ReadClock()
+        {
+            var sphere = CozyWeather.instance;
+            var time = sphere != null && sphere.isActiveAndEnabled ? sphere.timeModule : null;
+            return time != null && time.currentTime != null ? time.currentTime.ToString() : null;
+        }
+
         private void OnEnable()
         {
             sphere = GetComponent<CozyWeather>();

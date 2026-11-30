@@ -385,29 +385,44 @@ namespace InhaExpress.Client.Tests
                 snow.OnPointerClick(new PointerEventData(EventSystem.current) { button = PointerEventData.InputButton.Left });
                 Assert.That(late.Capture(3).road_condition, Is.EqualTo("snow"));
                 fog.OnPointerClick(new PointerEventData(EventSystem.current) { button = PointerEventData.InputButton.Left });
-                var footer = root.Find("Dashboard/Workspace/Map Footer");
-                Assert.That(footer.Find("Attribution"), Is.Null);
+                // The map footer is gone; its controls live in the sidebar demo control card.
+                Assert.That(root.Find("Dashboard/Workspace/Map Footer"), Is.Null);
+                Assert.That(card.Find("Crowd Toggle"), Is.Null);
+                Assert.That(card.Find("Crowd Next Peak"), Is.Null);
+                Assert.That(card.Find("Disconnect Demo"), Is.Null);
+                Assert.That(card.Find("Clock/Clock Value"), Is.Not.Null, "COZY time of day sits beside the weather.");
+                Assert.That(sidebar.Find("Queue Card"), Is.Null, "Queue is merged into the operation log card.");
                 var addressLabel = root.Find("Header/Server Address").GetComponentInChildren<Text>();
                 Assert.That(addressLabel.text, Does.StartWith("서버 "));
                 Assert.That(addressLabel.text, Does.Not.Contain(" / "), "Header must show a single server address.");
-                Assert.That(footer.Find("Dispatch Policy/Dispatch/Policy Select/Dispatch Policy Dropdown"), Is.Not.Null);
-                Assert.That(footer.Find("Dispatch Policy/Planner/Planner Select/Route Planner Dropdown"), Is.Not.Null);
-                Assert.That(sidebar.Find("Dispatch Policy"), Is.Null);
-                var spawn = footer.Find("Pedestrian Spawn").GetComponentInChildren<Button>();
-                Assert.That(spawn.gameObject.activeInHierarchy, Is.False);
+                var controlCard = sidebar.Find("Demo Control Card");
+                Assert.That(controlCard.Find("Dispatch/Select/Dispatch Policy Dropdown"), Is.Not.Null);
+                Assert.That(controlCard.Find("Planner/Select/Route Planner Dropdown"), Is.Not.Null);
+                Assert.That(controlCard.Find("Vehicle Actions/Disconnect Demo"), Is.Not.Null);
+                Assert.That(controlCard.Find("Crowd Legend"), Is.Not.Null);
+                var spawn = controlCard.Find("Vehicle Actions/Pedestrian Spawn").GetComponentInChildren<Button>();
+                Assert.That(spawn.gameObject.activeInHierarchy, Is.True, "Control panel keeps the action visible.");
                 Assert.That(spawn.interactable, Is.False);
                 spawn.onClick.Invoke();
-                Assert.That(footer.Find("Pedestrian Status").GetComponentInChildren<Text>(true).text,
-                    Does.Contain("차량을 추적"));
+                Assert.That(controlCard.Find("Pedestrian Status"), Is.Null, "Follow hint line was removed.");
+                Assert.That(controlCard.Find("Crowd Status"), Is.Null, "Crowd prior status line was removed.");
+                var speedChoices = controlCard.Find("Time Speed/Choices");
+                Assert.That(speedChoices.childCount, Is.EqualTo(3));
+                Assert.That(speedChoices.Find("Speed 1x").GetComponent<Toggle>().isOn, Is.True, "COZY time starts at 1x.");
+                Assert.That(speedChoices.Find("Speed 1.5x"), Is.Not.Null);
+                Assert.That(speedChoices.Find("Speed 2x"), Is.Not.Null);
                 Canvas.ForceUpdateCanvases();
-                var statusRect = (RectTransform)footer.Find("Pedestrian Status");
-                var policyRect = (RectTransform)footer.Find("Dispatch Policy");
+                var statusRect = (RectTransform)controlCard.Find("Time Speed");
+                var policyRect = (RectTransform)controlCard.Find("Planner");
                 var statusCorners = new Vector3[4]; var policyCorners = new Vector3[4];
                 statusRect.GetWorldCorners(statusCorners); policyRect.GetWorldCorners(policyCorners);
                 Assert.That(statusCorners[1].y, Is.LessThanOrEqualTo(policyCorners[0].y),
-                    "Pedestrian feedback occupies a separate row from dispatch/route controls.");
+                    "Time speed occupies a separate row from dispatch/route controls.");
+                var cardCorners = new Vector3[4]; ((RectTransform)controlCard).GetWorldCorners(cardCorners);
+                var legendCorners = new Vector3[4]; ((RectTransform)controlCard.Find("Crowd Legend")).GetWorldCorners(legendCorners);
+                Assert.That(legendCorners[0].y, Is.GreaterThanOrEqualTo(cardCorners[0].y), "Control card content must fit inside the card.");
                 sidebar.Find("Request Tabs/Operation Log Tab").GetComponent<Toggle>().isOn = true;
-                Assert.That(spawn.gameObject.activeInHierarchy, Is.False);
+                Assert.That(spawn.gameObject.activeInHierarchy, Is.True, "Control panel stays visible on either tab.");
                 Assert.That(fog.gameObject.activeInHierarchy, Is.True);
                 // Manual Inspector divergence must be visible rather than claiming all vehicles applied.
                 rig.SetEnvironment(LidarSensorRig.WeatherCondition.Snow, LidarSensorRig.RoadCondition.Wet);
@@ -442,7 +457,6 @@ namespace InhaExpress.Client.Tests
                 controls.ReleaseFollow();
                 typeof(WebClientHud).GetMethod("RefreshEnvironmentControls", BindingFlags.NonPublic | BindingFlags.Instance).Invoke(hud, null);
                 Assert.That(controls.SelectedVehicle, Is.Not.Null, "Release keeps the last selection.");
-                Assert.That(spawn.gameObject.activeInHierarchy, Is.False);
                 Assert.That(spawn.interactable, Is.False);
                 int spawnCalls = 0;
                 var previousSpawn = PedestrianScenarioActions.SpawnAhead;
@@ -465,7 +479,7 @@ namespace InhaExpress.Client.Tests
                 };
                 Canvas.ForceUpdateCanvases();
                 refreshQueue.Invoke(hud, new object[] {sample, true});
-                var details = sidebar.Find("Queue Card/Queue Viewport/Queue Content").GetComponentInChildren<Text>();
+                var details = sidebar.Find("Operation Log Card/Queue Viewport/Queue Content").GetComponentInChildren<Text>();
                 Assert.That(details.text, Does.Contain("정문 → 하이테크"));
                 Assert.That(details.text.IndexOf("R101"), Is.LessThan(details.text.IndexOf("R102")));
                 refreshQueue.Invoke(hud, new object[] {sample, false});

@@ -40,8 +40,15 @@ namespace InhaExpress.Client.Presentation
         private Text[] fleetRoutes;
         private CampusRouteOverlay[] routeOverlays;
         private CampusCrowdOverlay crowdOverlay;
-        private Text crowdStatus, crowdToggleLabel;
-        private GameObject crowdResetButton;
+        private Text clockLabel;
+        private Toggle[] speedToggles;
+        private static readonly float[] SpeedChoices = { 1f, 1.5f, 2f };
+        private static readonly string[] SpeedLabels = { "1x", "1.5x", "2x" };
+        private RectTransform logViewport;
+        // PC sidebar: request/log card height, and the map's bottom edge above the fleet title.
+        private const float SidebarCardHeight = 296, MapBottom = 188;
+        private string controlFeedback;
+        private float controlFeedbackUntil;
         private readonly List<Dropdown> stopDropdowns = new List<Dropdown>();
         private ServerMapAnchor[] dropdownStops;
         private Camera worldCamera;
@@ -86,18 +93,15 @@ namespace InhaExpress.Client.Presentation
         private Toggle[] weatherToggles;
         // Map view mode: 기본 = single map/follow view, 전체 = one chase view per vehicle.
         private Image[] viewModeSurfaces;
-        private Text[] viewModeLabels;
+        private ViewModeIcon[] viewModeIcons;
+        private static readonly Vector2 ViewModeSwitchSize = new Vector2(72, 38);
         private RectTransform fleetLayer;
         private RectTransform[] fleetBadges, fleetDividers;
         private Text[] fleetBadgeLabels;
         private Button pedestrianSpawnButton;
-        private Text pedestrianStatus;
-        private string pedestrianFeedback, pedestrianFeedbackVehicle;
-        private float pedestrianFeedbackUntil;
         private static readonly string[] WeatherKeys = { "clear", "fog", "rain", "snow" };
         private static readonly string[] WeatherLabels = { "맑음", "안개", "비", "눈" };
         private static readonly string[] WeatherRoads = { "dry", "dry", "wet", "snow" };
-        private Text dispatchStatus;
         private bool changingDispatch;
         [Serializable] private sealed class DispatchControl { public string dispatch; }
         [Serializable] private sealed class PlannerControl { public string planner; }
@@ -238,7 +242,12 @@ namespace InhaExpress.Client.Presentation
             }
             if (worldCamera != null)
             {
-                if (crowdOverlay != null && map != null) crowdOverlay.Initialize(map, worldCamera);
+                if (crowdOverlay != null && map != null)
+                {
+                    // The prior follows the COZY time shown in the map header (prior only; not the run clock).
+                    crowdOverlay.ClockSource = () => PhysicalLidarSource.ReadClock?.Invoke();
+                    crowdOverlay.Initialize(map, worldCamera);
+                }
                 OperatorControls = gameObject.AddComponent<PcOperatorControls>();
                 OperatorControls.Initialize(worldCamera, framingBounds, fittedSize, mobile ? 55 : 65, mobile ? 25 : 0);
                 OperatorControls.InputEnabled = !mobile;
@@ -365,7 +374,7 @@ namespace InhaExpress.Client.Presentation
             var workspace = FixtureUiFactory.Rect(body, "Workspace", Vector2.zero, Vector2.one,
                 Vector2.zero, new Vector2(-328, 0));
             Surface(Top(workspace, "Workspace Top Background", 0, 184, 0, 0), paper, false);
-            Surface(Bottom(workspace, "Workspace Bottom Background", 0, 190, 0, 0), paper, false);
+            Surface(Bottom(workspace, "Workspace Bottom Background", 0, MapBottom, 0, 0), paper, false);
             Surface(FixtureUiFactory.Rect(workspace, "Left Gutter", Vector2.zero, new Vector2(0, 1),
                 Vector2.zero, new Vector2(20, 0)), paper, false);
             Surface(FixtureUiFactory.Rect(workspace, "Right Gutter", new Vector2(1, 0), Vector2.one,
@@ -386,31 +395,23 @@ namespace InhaExpress.Client.Presentation
             }
             var mapHeader = Top(workspace, "Map Header", 140, 44, 20, 20);
             Surface(mapHeader, Color.white);
-            TextAt(Top(mapHeader, "Map Title", 0, 44, 12, 752), "인하대학교 운행 지도", 13, true);
+            TextAt(Top(mapHeader, "Map Title", 0, 44, 12, 380), "인하대학교 운행 지도", 13, true);
             BuildEnvironmentControls(mapHeader);
-            // Right to left: weather choices (8..216), disconnect demo (224..360),
-            // crowd prior buttons (368..744); the title keeps the remaining width.
-            disconnectButton = UiButton(RightTop(mapHeader, "Disconnect Demo", 5, 136, 34, 224),
-                "연결 끊김 시연", () => ActiveAutomaticClient?.ToggleDemoConnection());
-            disconnectLabel = disconnectButton.GetComponentInChildren<Text>();
+            // Right to left: weather choices (8..216), COZY time of day (224..364).
+            // Display only: COZY's visual clock is not the simulation or crowd prior clock.
+            var clock = RightTop(mapHeader, "Clock", 5, 140, 34, 224);
+            Surface(clock, FixtureUiPalette.Canvas);
+            TextAt(Top(clock, "Clock Caption", 0, 34, 12, 70), "현재 시각", 11).color = FixtureUiPalette.Muted;
+            clockLabel = TextAt(Top(clock, "Clock Value", 0, 34, 64, 12), "—", 16, true);
+            clockLabel.alignment = TextAnchor.MiddleRight;
+            // The map now extends down to the fleet title; the former footer row is gone.
             desktopMap = FixtureUiFactory.Rect(workspace, "Map Viewport", Vector2.zero, Vector2.one,
-                new Vector2(20, 248), new Vector2(-20, -184));
+                new Vector2(20, MapBottom), new Vector2(-20, -184));
             desktopMap.gameObject.AddComponent<RectMask2D>();
             // Crowd prior sits below the vehicle routes. PC only; mobile never builds it.
             var crowdLayer = FixtureUiFactory.Rect(desktopMap, "Crowd Prior Roads", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
             crowdOverlay = crowdLayer.gameObject.AddComponent<CampusCrowdOverlay>();
             crowdOverlay.raycastTarget = false;
-            var crowdToggle = UiButton(RightTop(mapHeader, "Crowd Toggle", 7, 128, 30, 368), "혼잡 예상 표시", ToggleCrowd);
-            crowdToggleLabel = crowdToggle.GetComponentInChildren<Text>();
-            crowdToggleLabel.fontSize = 12;
-            // Moves only the crowd prior's time of day; the shared simulation clock stays 1x.
-            var nextPeak = UiButton(RightTop(mapHeader, "Crowd Next Peak", 7, 140, 30, 504), "다음 혼잡 시간대", NextCrowdPeak);
-            nextPeak.GetComponentInChildren<Text>().fontSize = 12;
-            var resetHolder = RightTop(mapHeader, "Crowd Reset Time", 7, 92, 30, 652);
-            var resetTime = UiButton(resetHolder, "기본 시각", ResetCrowdTime);
-            resetTime.GetComponentInChildren<Text>().fontSize = 12;
-            crowdResetButton = resetHolder.gameObject;
-            crowdResetButton.SetActive(false);
             routeOverlays = new CampusRouteOverlay[3];
             for (int i = 0; i < 3; i++)
             {
@@ -433,21 +434,6 @@ namespace InhaExpress.Client.Presentation
             speedShadow.effectDistance = new Vector2(2, -2);
             speedPanel.gameObject.SetActive(false);
             BuildViewModeSwitch();
-            var footer = Bottom(workspace, "Map Footer", 188, 60, 20, 20);
-            Surface(footer, Color.white, false);
-            pedestrianSpawnButton = UiButton(RightTop(footer, "Pedestrian Spawn", 4, 132, 30, 12),
-                "보행자 등장", SpawnPedestrian);
-            pedestrianSpawnButton.interactable = false;
-            pedestrianSpawnButton.transform.parent.gameObject.SetActive(false);
-            // Between the dispatch/planner selectors (12..396) and the pedestrian button.
-            disconnectStatus = TextAt(Top(footer, "Vehicle Link State", 4, 30, 408, 152), "", 12, true);
-            disconnectStatus.resizeTextForBestFit = true;
-            disconnectStatus.resizeTextMinSize = 9;
-            disconnectStatus.resizeTextMaxSize = 12;
-            BuildCrowdLegend(RightTop(footer, "Crowd Legend", 34, 470, 24, 12));
-            pedestrianStatus = TextAt(Top(footer, "Pedestrian Status", 38, 20, 12, 494),
-                "차량을 추적하면 보행자 횡단을 실행할 수 있습니다", 12);
-            pedestrianStatus.supportRichText = false;
             TextAt(Bottom(workspace, "Fleet Title", 156, 24, 20, 20), "차량 현황", 15, true);
             var fleetRow = Bottom(workspace, "Fleet", 16, 132, 20, 20);
             fleetCards = new Text[3]; fleetDetails = new Text[3]; fleetSurfaces = new Image[3];
@@ -493,75 +479,126 @@ namespace InhaExpress.Client.Presentation
                 new Vector2(-328, 0), Vector2.zero);
             Surface(sidebar, paper, false);
             var tabs = Top(sidebar, "Request Tabs", 16, 32, 16, 16);
-            var form = Top(sidebar, "Operation Log Card", 60, 360, 16, 16);
-            var requestForm = Top(sidebar, "Request Card", 60, 360, 16, 16);
+            var form = Top(sidebar, "Operation Log Card", 56, SidebarCardHeight, 16, 16);
+            var requestForm = Top(sidebar, "Request Card", 56, SidebarCardHeight, 16, 16);
             BuildRequestForm(requestForm);
             var requestTab = FixtureUiFactory.Rect(tabs, "Request Tab", Vector2.zero, new Vector2(.5f, 1), Vector2.zero, new Vector2(-4, 0));
             var missionTab = FixtureUiFactory.Rect(tabs, "Operation Log Tab", new Vector2(.5f, 0), Vector2.one, new Vector2(4, 0), Vector2.zero);
             var tabGroup = tabs.gameObject.AddComponent<ToggleGroup>();
             tabGroup.allowSwitchOff = false;
             Surface(form, Color.white);
-            TextAt(Top(form, "Heading", 16, 24, 16, 16), "운행 로그", 15, true);
-            TextAt(Top(form, "Log Note", 44, 20, 16, 16), "수신한 상태 변경 · 최근 100건", 11).color = FixtureUiPalette.Muted;
-            var logViewport = FixtureUiFactory.Rect(form, "Log Viewport", Vector2.zero, Vector2.one,
-                new Vector2(16, 16), new Vector2(-16, -74));
-            logViewport.gameObject.AddComponent<RectMask2D>();
-            Surface(logViewport, Color.white).raycastTarget = true;
-            var logContent = Top(logViewport, "Log Content", 0, 290, 0, 0);
-            logContent.pivot = new Vector2(.5f, 1);
-            operationLog = TextAt(logContent, "운행 이력 대기", 12);
-            operationLog.alignment = TextAnchor.UpperLeft;
-            operationLog.supportRichText = false;
-            var scroll = logViewport.gameObject.AddComponent<ScrollRect>();
-            scroll.viewport = logViewport; scroll.content = logContent; scroll.horizontal = false;
-            scroll.movementType = ScrollRect.MovementType.Clamped;
-            CreateTab(requestTab, "운송 요청", tabGroup, requestForm, true);
-            CreateTab(missionTab, "운행 로그", tabGroup, form, false);
-            var policyCard = Top(footer, "Dispatch Policy", 4, 30, 12, 0);
-            policyCard.anchorMax = policyCard.anchorMin = new Vector2(0, 1);
-            policyCard.sizeDelta = new Vector2(384, 30);
-            policyCard.anchoredPosition = new Vector2(204, -19);
-            var dispatchColumn = FixtureUiFactory.Rect(policyCard, "Dispatch", Vector2.zero, new Vector2(.5f, 1), Vector2.zero, new Vector2(-4, 0));
-            var plannerColumn = FixtureUiFactory.Rect(policyCard, "Planner", new Vector2(.5f, 0), Vector2.one, new Vector2(4, 0), Vector2.zero);
-            dispatchStatus = TextAt(Top(dispatchColumn, "Policy Status", 0, 30, 0, 130), "배차 방식", 11, true);
-            var policyRow = Top(dispatchColumn, "Policy Select", 0, 30, 58, 8);
-            var policyControl=DefaultControls.CreateDropdown(new DefaultControls.Resources());
-            policyControl.name="Dispatch Policy Dropdown";policyControl.transform.SetParent(policyRow,false);
-            var policyRect=(RectTransform)policyControl.transform;
-            policyRect.anchorMin=Vector2.zero;policyRect.anchorMax=Vector2.one;policyRect.offsetMin=policyRect.offsetMax=Vector2.zero;
-            dispatchDropdown=policyControl.GetComponent<Dropdown>();
-            dispatchDropdown.ClearOptions();dispatchDropdown.AddOptions(new List<string>{"FIFO","Greedy"});
-            StyleDropdown(dispatchDropdown, 84);
-            dispatchDropdown.onValueChanged.AddListener(index=>StartCoroutine(ChangeDispatch(index==0?"fifo":"greedy")));
-            TextAt(Top(plannerColumn, "Planner Title", 0, 30, 0, 130), "경로 탐색", 11, true);
-            var plannerControl = DefaultControls.CreateDropdown(new DefaultControls.Resources());
-            plannerControl.name = "Route Planner Dropdown";
-            plannerControl.transform.SetParent(Top(plannerColumn, "Planner Select", 0, 30, 58, 0), false);
-            var plannerRect = (RectTransform)plannerControl.transform;
-            plannerRect.anchorMin = Vector2.zero; plannerRect.anchorMax = Vector2.one;
-            plannerRect.offsetMin = plannerRect.offsetMax = Vector2.zero;
-            plannerDropdown = plannerControl.GetComponent<Dropdown>();
-            plannerDropdown.ClearOptions(); plannerDropdown.AddOptions(new List<string> { "A*", "Dijkstra" });
-            StyleDropdown(plannerDropdown, 84);
-            plannerDropdown.onValueChanged.AddListener(index => StartCoroutine(ChangePlanner(index == 0 ? "astar" : "dijkstra")));
-            var queueCard = FixtureUiFactory.Rect(sidebar, "Queue Card", Vector2.zero, Vector2.one,
-                new Vector2(16, 16), new Vector2(-16, -432));
-            Surface(queueCard, Color.white);
-            TextAt(Top(queueCard, "Queue Title", 8, 22, 16, 16), "요청 대기열", 15, true);
-            queue = TextAt(Top(queueCard, "Queue Status", 32, 28, 16, 16), "연결 대기", 12);
+            // One card: waiting requests first (the next thing to happen), received history below.
+            TextAt(Top(form, "Queue Title", 12, 22, 16, 160), "요청 대기열", 14, true);
+            queue = TextAt(RightTop(form, "Queue Status", 12, 140, 22, 16), "연결 대기", 11);
+            queue.alignment = TextAnchor.MiddleRight;
             queue.color = FixtureUiPalette.Muted;
-            queueViewport = FixtureUiFactory.Rect(queueCard, "Queue Viewport", Vector2.zero, Vector2.one,
-                new Vector2(16, 12), new Vector2(-16, -64));
-            queueViewport.gameObject.AddComponent<RectMask2D>();
-            Surface(queueViewport, Color.white).raycastTarget = true;
-            queueContent = Top(queueViewport, "Queue Content", 0, 0, 0, 0);
-            queueContent.pivot = new Vector2(.5f, 1);
+            queueViewport = ScrollArea(Top(form, "Queue Viewport", 38, 56, 16, 16), "Queue Content", out queueContent);
             queueDetails = TextAt(queueContent, "서버 연결 후 대기 요청을 표시합니다", 12);
             queueDetails.alignment = TextAnchor.UpperLeft;
             queueDetails.supportRichText = false;
-            var queueScroll = queueViewport.gameObject.AddComponent<ScrollRect>();
-            queueScroll.viewport = queueViewport; queueScroll.content = queueContent; queueScroll.horizontal = false;
-            queueScroll.movementType = ScrollRect.MovementType.Clamped;
+            Surface(Top(form, "Divider", 102, 1, 16, 16), FixtureUiPalette.Line, false);
+            TextAt(Top(form, "Heading", 112, 22, 16, 160), "운행 로그", 14, true);
+            var logNote = TextAt(RightTop(form, "Log Note", 112, 150, 22, 16), "상태 변경 · 최근 100건", 11);
+            logNote.alignment = TextAnchor.MiddleRight;
+            logNote.color = FixtureUiPalette.Muted;
+            logViewport = ScrollArea(FixtureUiFactory.Rect(form, "Log Viewport", Vector2.zero, Vector2.one,
+                new Vector2(16, 12), new Vector2(-16, -140)), "Log Content", out var logContent);
+            operationLog = TextAt(logContent, "운행 이력 대기", 12);
+            operationLog.alignment = TextAnchor.UpperLeft;
+            operationLog.supportRichText = false;
+            operationLog.lineSpacing = 1.1f;
+            CreateTab(requestTab, "운송 요청", tabGroup, requestForm, true);
+            CreateTab(missionTab, "운행 로그", tabGroup, form, false);
+            var controlCard = FixtureUiFactory.Rect(sidebar, "Demo Control Card", Vector2.zero, Vector2.one,
+                new Vector2(16, 16), new Vector2(-16, -(56 + SidebarCardHeight + 12)));
+            Surface(controlCard, Color.white);
+            BuildDemoControls(controlCard);
+        }
+
+        // Former queue card position: policy selectors and per-vehicle demo actions in one place.
+        private void BuildDemoControls(RectTransform card)
+        {
+            TextAt(Top(card, "Title", 12, 22, 16, 16), "시연 조작", 14, true);
+            dispatchDropdown = PolicyDropdown(Top(card, "Dispatch", 42, 32, 16, 16), "배차 방식",
+                "Dispatch Policy Dropdown", new List<string> { "FIFO", "Greedy" });
+            dispatchDropdown.onValueChanged.AddListener(index => StartCoroutine(ChangeDispatch(index == 0 ? "fifo" : "greedy")));
+            plannerDropdown = PolicyDropdown(Top(card, "Planner", 80, 32, 16, 16), "경로 탐색",
+                "Route Planner Dropdown", new List<string> { "A*", "Dijkstra" });
+            plannerDropdown.onValueChanged.AddListener(index => StartCoroutine(ChangePlanner(index == 0 ? "astar" : "dijkstra")));
+            Surface(Top(card, "Divider", 122, 1, 16, 16), FixtureUiPalette.Line, false);
+            disconnectStatus = TextAt(Top(card, "Vehicle Link State", 130, 20, 16, 16), "", 12, true);
+            disconnectStatus.resizeTextForBestFit = true;
+            disconnectStatus.resizeTextMinSize = 9;
+            disconnectStatus.resizeTextMaxSize = 12;
+            var actions = Top(card, "Vehicle Actions", 154, 34, 16, 16);
+            pedestrianSpawnButton = UiButton(FixtureUiFactory.Rect(actions, "Pedestrian Spawn", Vector2.zero,
+                new Vector2(.5f, 1), Vector2.zero, new Vector2(-4, 0)), "보행자 등장", SpawnPedestrian);
+            pedestrianSpawnButton.interactable = false;
+            disconnectButton = UiButton(FixtureUiFactory.Rect(actions, "Disconnect Demo", new Vector2(.5f, 0),
+                Vector2.one, new Vector2(4, 0), Vector2.zero), "연결 끊김 시연", () => ActiveAutomaticClient?.ToggleDemoConnection());
+            disconnectLabel = disconnectButton.GetComponentInChildren<Text>();
+            Surface(Top(card, "Time Divider", 200, 1, 16, 16), FixtureUiPalette.Line, false);
+            var speedRow = Top(card, "Time Speed", 210, 32, 16, 16);
+            TextAt(FixtureUiFactory.Rect(speedRow, "Title", Vector2.zero, new Vector2(0, 1), Vector2.zero, new Vector2(76, 0)), "시간 배속", 12, true);
+            speedToggles = CreateSpeedChoices(FixtureUiFactory.Rect(speedRow, "Choices", Vector2.zero, Vector2.one, new Vector2(84, 0), Vector2.zero));
+            BuildCrowdLegend(Top(card, "Crowd Legend", 252, 16, 16, 16));
+        }
+
+        // COZY time of day only: sky, the header clock and the crowd prior that follows it.
+        private Toggle[] CreateSpeedChoices(RectTransform groupRoot)
+        {
+            var group = groupRoot.gameObject.AddComponent<ToggleGroup>();
+            group.allowSwitchOff = false;
+            var toggles = new Toggle[SpeedChoices.Length];
+            for (int i = 0; i < SpeedChoices.Length; i++)
+            {
+                float speed = SpeedChoices[i];
+                var rect = FixtureUiFactory.Rect(groupRoot, "Speed " + SpeedLabels[i],
+                    new Vector2((float)i / SpeedChoices.Length, 0), new Vector2((i + 1f) / SpeedChoices.Length, 1),
+                    new Vector2(i == 0 ? 0 : 3, 0), new Vector2(i == SpeedChoices.Length - 1 ? 0 : -3, 0));
+                var background = Surface(rect, FixtureUiPalette.Canvas); background.raycastTarget = true;
+                var label = TextAt(rect, SpeedLabels[i], 13, true);
+                label.alignment = TextAnchor.MiddleCenter;
+                var toggle = rect.gameObject.AddComponent<Toggle>();
+                toggle.SetIsOnWithoutNotify(false);
+                toggle.group = group; toggle.targetGraphic = background;
+                toggle.transition = Selectable.Transition.None;
+                toggle.onValueChanged.AddListener(on => {
+                    if (!on) return;
+                    if (PhysicalLidarSource.ApplyClockScale == null || !PhysicalLidarSource.ApplyClockScale(speed))
+                        ShowControlFeedback("COZY 시간을 찾지 못해 배속을 적용하지 못했습니다");
+                    RefreshEnvironmentControls();
+                });
+                toggles[i] = toggle;
+            }
+            return toggles;
+        }
+
+        private static Dropdown PolicyDropdown(RectTransform row, string title, string name, List<string> options)
+        {
+            TextAt(FixtureUiFactory.Rect(row, "Title", Vector2.zero, new Vector2(0, 1), Vector2.zero, new Vector2(76, 0)), title, 12, true);
+            var control = DefaultControls.CreateDropdown(new DefaultControls.Resources());
+            control.name = name;
+            control.transform.SetParent(FixtureUiFactory.Rect(row, "Select", Vector2.zero, Vector2.one, new Vector2(84, 0), Vector2.zero), false);
+            var rect = (RectTransform)control.transform;
+            rect.anchorMin = Vector2.zero; rect.anchorMax = Vector2.one;
+            rect.offsetMin = rect.offsetMax = Vector2.zero;
+            var dropdown = control.GetComponent<Dropdown>();
+            dropdown.ClearOptions(); dropdown.AddOptions(options);
+            StyleDropdown(dropdown, 84);
+            return dropdown;
+        }
+
+        private static RectTransform ScrollArea(RectTransform viewport, string contentName, out RectTransform content)
+        {
+            viewport.gameObject.AddComponent<RectMask2D>();
+            Surface(viewport, Color.white).raycastTarget = true;
+            content = Top(viewport, contentName, 0, 0, 0, 0);
+            content.pivot = new Vector2(.5f, 1);
+            var scroll = viewport.gameObject.AddComponent<ScrollRect>();
+            scroll.viewport = viewport; scroll.content = content; scroll.horizontal = false;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            return viewport;
         }
 
         private void BuildEnvironmentControls(RectTransform panel)
@@ -576,10 +613,7 @@ namespace InhaExpress.Client.Presentation
             var selected = OperatorControls?.SelectedVehicle;
             if (selected == null) return;
             var message = PedestrianScenarioActions.SpawnAhead?.Invoke(selected);
-            pedestrianFeedback = message ?? "보행자 기능을 준비하고 있습니다";
-            pedestrianFeedbackVehicle = selected.OperatorVehicleId;
-            pedestrianFeedbackUntil = Time.unscaledTime + 8;
-            RefreshEnvironmentControls();
+            ShowControlFeedback(message ?? "보행자 기능을 준비하고 있습니다");
         }
 
         private Toggle[] CreateWeatherChoices(RectTransform groupRoot)
@@ -619,12 +653,22 @@ namespace InhaExpress.Client.Presentation
             {
                 bool following = OperatorControls != null && OperatorControls.IsFollowing &&
                     OperatorControls.SelectedVehicle != null;
-                pedestrianSpawnButton.transform.parent.gameObject.SetActive(following);
+                // Stays in the control panel; disabled rather than hidden until a vehicle is followed.
                 pedestrianSpawnButton.interactable = following && PedestrianScenarioActions.SpawnAhead != null;
-                if (pedestrianStatus != null)
-                    pedestrianStatus.text = !following ? "차량을 추적하면 보행자 횡단을 실행할 수 있습니다" :
-                        Time.unscaledTime < pedestrianFeedbackUntil && pedestrianFeedbackVehicle == OperatorControls.SelectedVehicle.OperatorVehicleId ? pedestrianFeedback :
-                        PedestrianScenarioActions.ReadStatus?.Invoke() ?? "차량 앞 도로에 보행자를 등장시킵니다";
+            }
+            if (clockLabel != null) clockLabel.text = PhysicalLidarSource.ReadClock?.Invoke() ?? "—";
+            if (speedToggles != null)
+            {
+                float scale = PhysicalLidarSource.ReadClockScale?.Invoke() ?? 1f;
+                int active = Mathf.Max(0, Array.IndexOf(SpeedChoices, scale));
+                for (int i = 0; i < speedToggles.Length; i++)
+                {
+                    bool on = i == active;
+                    speedToggles[i].SetIsOnWithoutNotify(on);
+                    speedToggles[i].interactable = PhysicalLidarSource.ApplyClockScale != null;
+                    speedToggles[i].GetComponent<Image>().color = on ? FixtureUiPalette.Blue : FixtureUiPalette.Canvas;
+                    speedToggles[i].GetComponentInChildren<Text>().color = on ? Color.white : FixtureUiPalette.Ink;
+                }
             }
             var state = PhysicalLidarSource.ReadEnvironment?.Invoke();
             bool available = state != null && PhysicalLidarSource.ApplyEnvironment != null;
@@ -665,21 +709,29 @@ namespace InhaExpress.Client.Presentation
             }
             fleetLayer.gameObject.SetActive(false);
 
-            var holder = RightTop(desktopMap, "View Mode", 8, 56, 62, 8);
+            // Bottom-right, horizontal: [■] 기본 single view, [▦] 전체 one view per vehicle.
+            var holder = FixtureUiFactory.Rect(desktopMap, "View Mode", new Vector2(1, 0), new Vector2(1, 0),
+                new Vector2(-8 - ViewModeSwitchSize.x, 8), new Vector2(-8, 8 + ViewModeSwitchSize.y));
             var background = Surface(holder, Color.white); background.raycastTarget = true;
             var holderShadow = holder.gameObject.AddComponent<Shadow>();
             holderShadow.effectColor = new Color(.06f, .14f, .25f, .16f); holderShadow.effectDistance = new Vector2(0, -2);
             string[] names = { "기본", "전체" };
             viewModeSurfaces = new Image[2];
-            viewModeLabels = new Text[2];
+            viewModeIcons = new ViewModeIcon[2];
             for (int i = 0; i < 2; i++)
             {
                 bool fleet = i == 1;
-                var button = UiButton(Top(holder, "View Mode " + names[i], 4 + i * 28, 26, 4, 4), names[i],
-                    () => SetFleetView(fleet));
+                var rect = FixtureUiFactory.Rect(holder, "View Mode " + names[i], Vector2.zero, Vector2.up,
+                    new Vector2(4 + i * 34, 4), new Vector2(34 + i * 34, -4));
+                var button = UiButton(rect, "", () => SetFleetView(fleet));
                 viewModeSurfaces[i] = button.GetComponent<Image>();
-                viewModeLabels[i] = button.GetComponentInChildren<Text>();
-                viewModeLabels[i].fontSize = 12;
+                // The label stays as the accessible name; the icon carries the meaning visually.
+                var caption = button.GetComponentInChildren<Text>();
+                caption.text = names[i]; caption.enabled = false;
+                var icon = FixtureUiFactory.Rect(button.transform, "Icon", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero)
+                    .gameObject.AddComponent<ViewModeIcon>();
+                icon.Fleet = fleet; icon.raycastTarget = false;
+                viewModeIcons[i] = icon;
             }
             RefreshFleetView();
         }
@@ -699,7 +751,7 @@ namespace InhaExpress.Client.Presentation
             {
                 bool on = (i == 1) == fleet;
                 viewModeSurfaces[i].color = on ? FixtureUiPalette.Blue : FixtureUiPalette.Canvas;
-                viewModeLabels[i].color = on ? Color.white : FixtureUiPalette.Ink;
+                viewModeIcons[i].color = on ? Color.white : FixtureUiPalette.Ink;
             }
             if (fleetLayer.gameObject.activeSelf != fleet) fleetLayer.gameObject.SetActive(fleet);
             if (!fleet) return;
@@ -752,11 +804,10 @@ namespace InhaExpress.Client.Presentation
             {
                 var order = orders[i];
                 if (order == null) continue;
-                lines.Append(i + 1).Append(". ").Append(order.id).Append(" · 가용 차량 대기\n")
-                    .Append(LandmarkName(order.pickup_landmark_id)).Append(" → ")
-                    .Append(LandmarkName(order.dropoff_landmark_id)).Append("\n\n");
+                lines.Append(i + 1).Append(". ").Append(LandmarkName(order.pickup_landmark_id)).Append(" → ")
+                    .Append(LandmarkName(order.dropoff_landmark_id)).Append(" · ").Append(order.id).Append('\n');
             }
-            string details = lines.ToString();
+            string details = lines.ToString().TrimEnd('\n');
             if (queueDetails.text != details)
             {
                 queueDetails.text = details;
@@ -862,9 +913,9 @@ namespace InhaExpress.Client.Presentation
                 changed |= ObserveLog("request:" + request.id, request.status + "|" + request.vehicle_id,
                     RequestLogMessage(request), state.time_s);
             if (!changed) return;
-            operationLog.text = string.Join("\n\n", logLines);
+            operationLog.text = string.Join("\n", logLines);
             ((RectTransform)operationLog.transform.parent).SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical,
-                Mathf.Max(290, operationLog.preferredHeight + 8));
+                Mathf.Max(logViewport != null ? logViewport.rect.height : 0, operationLog.preferredHeight + 8));
         }
 
         private string VehicleLogMessage(CampusServerMap.Vehicle vehicle)
@@ -922,12 +973,13 @@ namespace InhaExpress.Client.Presentation
         private void BuildRequestForm(RectTransform form)
         {
             Surface(form, Color.white);
-            TextAt(Top(form, "Heading", 16, 24, 16, 16), "새 운송 요청", 15, true);
-            TextAt(Top(form, "Pickup Label", 52, 18, 16, 16), "출발 거점", 12).color = FixtureUiPalette.Muted;
-            CreateStopDropdown(Top(form, "Pickup", 76, 40, 16, 16), "Request Pickup", "출발지 선택", 0, 0, 1, 1, stop => pickup = stop);
-            TextAt(Top(form, "Dropoff Label", 130, 18, 16, 16), "도착 거점", 12).color = FixtureUiPalette.Muted;
-            CreateStopDropdown(Top(form, "Dropoff", 154, 40, 16, 16), "Request Dropoff", "도착지 선택", 0, 0, 1, 1, stop => dropoff = stop);
-            var row = Top(form, "Service and Load", 218, 36, 16, 16);
+            // Compact rows so the card fits SidebarCardHeight and leaves room for the control panel.
+            TextAt(Top(form, "Heading", 12, 22, 16, 16), "새 운송 요청", 14, true);
+            TextAt(Top(form, "Pickup Label", 42, 18, 16, 16), "출발 거점", 12).color = FixtureUiPalette.Muted;
+            CreateStopDropdown(Top(form, "Pickup", 62, 36, 16, 16), "Request Pickup", "출발지 선택", 0, 0, 1, 1, stop => pickup = stop);
+            TextAt(Top(form, "Dropoff Label", 106, 18, 16, 16), "도착 거점", 12).color = FixtureUiPalette.Muted;
+            CreateStopDropdown(Top(form, "Dropoff", 126, 36, 16, 16), "Request Dropoff", "도착지 선택", 0, 0, 1, 1, stop => dropoff = stop);
+            var row = Top(form, "Service and Load", 172, 34, 16, 16);
             var service = FixtureUiFactory.Rect(row, "Service", Vector2.zero, new Vector2(.5f, 1), Vector2.zero, new Vector2(-4, 0));
             requestService = UiButton(service, "승객 이동", () => {
                 if (submitting || pendingRequestJson != null) return;
@@ -939,8 +991,8 @@ namespace InhaExpress.Client.Presentation
             requestLoad = TextAt(amount, "1명", 12); requestLoad.alignment = TextAnchor.MiddleCenter;
             UiButton(minus, "−", () => ChangeRequestAmount(-1));
             UiButton(plus, "+", () => ChangeRequestAmount(1));
-            requestSubmit = UiButton(Top(form, "Submit Request", 270, 42, 16, 16), "요청 접수", () => StartCoroutine(SubmitTransport()), true);
-            requestStatus = TextAt(Top(form, "Request Status", 322, 26, 16, 16), "", 12);
+            requestSubmit = UiButton(Top(form, "Submit Request", 216, 38, 16, 16), "요청 접수", () => StartCoroutine(SubmitTransport()), true);
+            requestStatus = TextAt(Top(form, "Request Status", 260, 24, 16, 16), "", 12);
             requestStatus.color = FixtureUiPalette.Muted;
         }
 
@@ -954,7 +1006,7 @@ namespace InhaExpress.Client.Presentation
                 request.downloadHandler = new DownloadHandlerBuffer(); request.timeout = 5;
                 request.SetRequestHeader("Content-Type", "application/json");
                 yield return request.SendWebRequest();
-                if (request.result != UnityWebRequest.Result.Success) requestStatus.text = "배차 방식 변경 실패 · 다시 선택하세요";
+                if (request.result != UnityWebRequest.Result.Success) ShowControlFeedback("배차 방식 변경 실패 · 다시 선택하세요");
             }
             changingDispatch = false;
         }
@@ -969,7 +1021,7 @@ namespace InhaExpress.Client.Presentation
                 request.downloadHandler = new DownloadHandlerBuffer(); request.timeout = 5;
                 request.SetRequestHeader("Content-Type", "application/json");
                 yield return request.SendWebRequest();
-                if (request.result != UnityWebRequest.Result.Success) requestStatus.text = "경로 탐색 변경 실패 · 다시 선택하세요";
+                if (request.result != UnityWebRequest.Result.Success) ShowControlFeedback("경로 탐색 변경 실패 · 다시 선택하세요");
             }
             changingPlanner = false;
         }
@@ -1150,28 +1202,14 @@ namespace InhaExpress.Client.Presentation
             }
             var avoidText = TextAt(FixtureUiFactory.Rect(legend, "Avoid Label", new Vector2(0, 0), new Vector2(0, 1), new Vector2(96, 0), new Vector2(140, 0)), "혼잡 회피", 10);
             avoidText.color = FixtureUiPalette.Muted;
-            crowdStatus = TextAt(FixtureUiFactory.Rect(legend, "Crowd Status", Vector2.zero, Vector2.one, new Vector2(146, 0), Vector2.zero), "혼잡 예상: 도로 형상 대기", 10);
-            crowdStatus.color = FixtureUiPalette.Muted;
-            crowdStatus.horizontalOverflow = HorizontalWrapMode.Overflow;
         }
 
-        private void NextCrowdPeak()
+        private void ShowControlFeedback(string message)
         {
-            if (crowdOverlay == null) return;
-            if (!crowdOverlay.Visible) ToggleCrowd();
-            StartCoroutine(crowdOverlay.ChangeTime("next_peak"));
-        }
-
-        private void ResetCrowdTime()
-        {
-            if (crowdOverlay != null) StartCoroutine(crowdOverlay.ChangeTime("reset"));
-        }
-
-        private void ToggleCrowd()
-        {
-            if (crowdOverlay == null) return;
-            crowdOverlay.Visible = !crowdOverlay.Visible;
-            crowdToggleLabel.text = crowdOverlay.Visible ? "혼잡 예상 표시" : "혼잡 예상 숨김";
+            controlFeedback = message;
+            controlFeedbackUntil = Time.unscaledTime + 6;
+            RefreshEnvironmentControls();
+            if (disconnectButton != null) RefreshDisconnectDemo();
         }
 
         private Text queue;
@@ -1376,7 +1414,9 @@ namespace InhaExpress.Client.Presentation
             bool held = client != null && client.DemoDisconnected;
             disconnectButton.interactable = client != null && (client.CanRestoreDemo || client.CanDisconnectDemo);
             disconnectLabel.text = held ? "차량 연결 복구" : "연결 끊김 시연";
-            if (client == null) disconnectStatus.text = "시연할 차량을 선택하세요";
+            // Transient results (pedestrian spawn, policy change failure) take the status line briefly.
+            if (Time.unscaledTime < controlFeedbackUntil) disconnectStatus.text = controlFeedback;
+            else if (client == null) disconnectStatus.text = "시연할 차량을 선택하세요";
             else if (held) disconnectStatus.text = $"{client.VehicleId} 단절 · {client.SpeedMps * 3.6f:F1} km/h · " +
                 (client.CanRestoreDemo ? "정지 유지 · 복구 가능" : "제동 중 · 정지 후 복구");
             else if (client.DemoUsed) disconnectStatus.text = $"{client.VehicleId} · " +
@@ -1394,10 +1434,6 @@ namespace InhaExpress.Client.Presentation
             if (!mobile) RefreshFleetView();
             RefreshStopDropdowns();
             if (disconnectButton != null) RefreshDisconnectDemo();
-            if (crowdStatus != null && crowdOverlay != null)
-                crowdStatus.text = crowdOverlay.Visible ? crowdOverlay.StatusText : "혼잡 예상 숨김";
-            if (crowdResetButton != null && crowdOverlay != null)
-                crowdResetButton.SetActive(crowdOverlay.TimeOverridden);
             bool online = !string.IsNullOrEmpty(map.RunId) && string.IsNullOrEmpty(map.LastError);
             if (serverAddressStatus != null) serverAddressStatus.text = online ? map.serverUrl : map.LastError ?? "연결 중…";
             connection.text = online ? "● 서버 연결됨" : "● 연결 대기";
@@ -1633,9 +1669,10 @@ namespace InhaExpress.Client.Presentation
             var size = safeRoot.rect.size;
             var bounds = new Rect(view.x * size.x + 8, view.y * size.y + 8, view.width * size.x - 16, view.height * size.y - 16);
             placedLabels.Clear();
-            // Vehicle labels keep clear of the view mode switch in the map's top-right corner.
+            // Vehicle labels keep clear of the view mode switch in the map's bottom-right corner.
             if (viewModeSurfaces != null)
-                placedLabels.Add(new Rect(view.xMax * size.x - 70, view.yMax * size.y - 76, 70, 76));
+                placedLabels.Add(new Rect(view.xMax * size.x - ViewModeSwitchSize.x - 12, view.y * size.y,
+                    ViewModeSwitchSize.x + 12, ViewModeSwitchSize.y + 12));
             foreach (var pin in mapPins)
             {
                 // Fleet badges remain visible in the PC overview independently
