@@ -36,14 +36,16 @@ namespace InhaExpress.Client.Presentation
         private Text[] batteryLabels;
         private MapPin selectedHub;
         private Image[] fleetSurfaces;
+        private Text[] fleetIdLabels;
+        private Image[] fleetBatteryTracks;
         private Text[] fleetDetails;
         private Text[] fleetRoutes;
         private CampusRouteOverlay[] routeOverlays;
         private CampusCrowdOverlay crowdOverlay;
         private Text clockLabel;
         private Toggle[] speedToggles;
-        private static readonly float[] SpeedChoices = { 1f, 1.5f, 2f };
-        private static readonly string[] SpeedLabels = { "1x", "1.5x", "2x" };
+        private static readonly float[] SpeedChoices = { 1f, 20f, 60f };
+        private static readonly string[] SpeedLabels = { "1x", "20x", "60x" };
         private RectTransform logViewport;
         // PC sidebar: request/log card height, and the map's bottom edge above the fleet title.
         private const float SidebarCardHeight = 296, MapBottom = 188;
@@ -78,7 +80,8 @@ namespace InhaExpress.Client.Presentation
         }
         private readonly List<MapPin> mapPins = new List<MapPin>();
         private readonly List<Rect> placedLabels = new List<Rect>();
-        private static readonly Color[] VehicleColors = { new Color(.086f, .467f, 1), new Color(.486f, .361f, .906f), new Color(.063f, .659f, .584f) };
+        private static readonly Color BatteryTrackColor = new Color(.87f, .90f, .94f);
+        private static readonly Color[] VehicleColors ={ new Color(.086f, .467f, 1), new Color(.486f, .361f, .906f), new Color(.063f, .659f, .584f) };
         private ServerMapMarker[] hubs;
         private RectTransform safeRoot;
         public PcOperatorControls OperatorControls { get; private set; }
@@ -98,7 +101,8 @@ namespace InhaExpress.Client.Presentation
         private static readonly Vector2 ViewModeSwitchSize = new Vector2(72, 38);
         private RectTransform fleetLayer;
         private RectTransform[] fleetBadges, fleetDividers;
-        private Text[] fleetBadgeLabels;
+        private Text[] fleetBadgeLabels, fleetSpeeds;
+        private RectTransform[] fleetSpeedPanels;
         private Button pedestrianSpawnButton;
         private static readonly string[] WeatherKeys = { "clear", "fog", "rain", "snow" };
         private static readonly string[] WeatherLabels = { "맑음", "안개", "비", "눈" };
@@ -292,8 +296,17 @@ namespace InhaExpress.Client.Presentation
                 }
             }
             if (!showWorldMarkers)
+            {
                 foreach (var worldCanvas in FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None))
                     if (worldCanvas.renderMode == RenderMode.WorldSpace) worldCanvas.enabled = false;
+                // Importer-owned node/Stop/hub debug cubes are collider-free; hiding them
+                // changes presentation only. The scene asset and server map stay untouched.
+                foreach (var serverMap in FindObjectsByType<CampusServerMap>(FindObjectsSortMode.None))
+                    foreach (Transform child in serverMap.transform)
+                        if (child.name.EndsWith(" visual markers", StringComparison.Ordinal))
+                            foreach (var renderer in child.GetComponentsInChildren<Renderer>(true))
+                                renderer.enabled = false;
+            }
             Debug.Log("CAMPUS_WEB_UI_READY role=" + (mobile ? "Mobile" : "PC") + " additive=true camera_navigation=" + !mobile);
         }
 
@@ -420,6 +433,7 @@ namespace InhaExpress.Client.Presentation
             TextAt(Top(clock, "Clock Caption", 0, 34, 12, 70), "현재 시각", 11).color = FixtureUiPalette.Muted;
             clockLabel = TextAt(Top(clock, "Clock Value", 0, 34, 64, 12), "—", 16, true);
             clockLabel.alignment = TextAnchor.MiddleRight;
+            BuildClockEditor(clock);
             // The map now extends down to the fleet title; the former footer row is gone.
             desktopMap = FixtureUiFactory.Rect(workspace, "Map Viewport", Vector2.zero, Vector2.one,
                 new Vector2(20, MapBottom), new Vector2(-20, -184));
@@ -442,14 +456,7 @@ namespace InhaExpress.Client.Presentation
             speedPanel.anchorMax = speedPanel.anchorMin = Vector2.zero;
             speedPanel.sizeDelta = new Vector2(190, 44);
             speedPanel.anchoredPosition = new Vector2(107, 34);
-            selectedSpeed = TextAt(Top(speedPanel, "Speed", 0, 44, 12, 12), "", 20, true);
-            selectedSpeed.color = Color.white;
-            var speedOutline = selectedSpeed.gameObject.AddComponent<Outline>();
-            speedOutline.effectColor = new Color(0, 0, 0, .85f);
-            speedOutline.effectDistance = new Vector2(1, -1);
-            var speedShadow = selectedSpeed.gameObject.AddComponent<Shadow>();
-            speedShadow.effectColor = new Color(0, 0, 0, .35f);
-            speedShadow.effectDistance = new Vector2(2, -2);
+            selectedSpeed = SpeedReadout(speedPanel);
             speedPanel.gameObject.SetActive(false);
             BuildViewModeSwitch();
             TextAt(Bottom(workspace, "Fleet Title", 156, 24, 20, 20), "차량 현황", 15, true);
@@ -458,6 +465,7 @@ namespace InhaExpress.Client.Presentation
             fleetRoutes = new Text[3];
             vehicleButtons = new Toggle[3];
             batteryIndicators = new Slider[3]; batteryLabels = new Text[3];
+            fleetIdLabels = new Text[3]; fleetBatteryTracks = new Image[3];
             var group = fleetRow.gameObject.AddComponent<ToggleGroup>(); group.allowSwitchOff = true;
             for (int i = 0; i < 3; i++)
             {
@@ -465,7 +473,8 @@ namespace InhaExpress.Client.Presentation
                 var card = FixtureUiFactory.Rect(fleetRow, "Vehicle V0" + (i + 1), new Vector2(i / 3f, 0),
                     new Vector2((i + 1) / 3f, 1), new Vector2(i == 0 ? 0 : 6, 0), new Vector2(i == 2 ? 0 : -6, 0));
                 fleetSurfaces[i] = Surface(card, Color.white); fleetSurfaces[i].raycastTarget = true;
-                TextAt(Top(card, "Vehicle ID", 10, 24, 14, 14), "V0" + (i + 1), 16, true).color = VehicleColors[i];
+                fleetIdLabels[i] = TextAt(Top(card, "Vehicle ID", 10, 24, 14, 14), "V0" + (i + 1), 16, true);
+                fleetIdLabels[i].color = VehicleColors[i];
                 fleetCards[i] = TextAt(Top(card, "Connection", 38, 22, 14, 14), "미연결", 12);
                 fleetDetails[i] = TextAt(Top(card, "State", 58, 18, 14, 14), "—", 12);
                 fleetRoutes[i] = TextAt(Top(card, "Route", 78, 30, 14, 14), "", 11);
@@ -474,7 +483,7 @@ namespace InhaExpress.Client.Presentation
                 fleetRoutes[i].resizeTextMinSize = 9;
                 fleetRoutes[i].resizeTextMaxSize = 11;
                 var track = Top(card, "Battery", 113, 7, 14, 68);
-                BatterySurface(track, new Color(.87f, .90f, .94f));
+                fleetBatteryTracks[i] = BatterySurface(track, BatteryTrackColor);
                 var fill = FixtureUiFactory.Rect(track, "Fill", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
                 BatterySurface(fill, FixtureUiPalette.Green);
                 batteryIndicators[i] = track.gameObject.AddComponent<Slider>();
@@ -488,7 +497,9 @@ namespace InhaExpress.Client.Presentation
                 vehicleButtons[i].group = group;
                 vehicleButtons[i].onValueChanged.AddListener(selected => {
                     if (OperatorControls == null) return;
-                    if (selected) OperatorControls.SelectVehicle("V0" + (index + 1));
+                    // Fleet view hides the follow camera, so a card press there opens that
+                    // vehicle in the single view instead of selecting it invisibly.
+                    if (selected) FocusVehicle("V0" + (index + 1));
                     else if (!group.AnyTogglesOn()) OperatorControls.DeselectVehicle();
                 });
             }
@@ -675,6 +686,7 @@ namespace InhaExpress.Client.Presentation
                 pedestrianSpawnButton.interactable = following && PedestrianScenarioActions.SpawnAhead != null;
             }
             if (clockLabel != null) clockLabel.text = PhysicalLidarSource.ReadClock?.Invoke() ?? "—";
+            RefreshClockDropdown();
             if (speedToggles != null)
             {
                 float scale = PhysicalLidarSource.ReadClockScale?.Invoke() ?? 1f;
@@ -693,6 +705,173 @@ namespace InhaExpress.Client.Presentation
             UpdateEnvironmentChoices(weatherToggles, WeatherKeys, state?.weather, available);
         }
 
+        // Clicking the shown time drops a time-of-day panel below it: hour/minute fields with
+        // up/down steps. Clicking the time again or anywhere else folds it. Every change applies
+        // at once to COZY's display/crowd-prior clock only; the run clock and vehicles stay as they are.
+        private RectTransform clockDropdown, clockBlocker, clockSource;
+        private InputField clockHourInput, clockMinuteInput;
+        private const int HourStep = 60, MinuteStep = 5;
+
+        private void BuildClockEditor(RectTransform clock)
+        {
+            var background = clock.GetComponent<Image>();
+            background.raycastTarget = true;
+            var button = clock.gameObject.AddComponent<Button>();
+            button.targetGraphic = background;
+            button.transition = Selectable.Transition.None;
+            button.onClick.AddListener(ToggleClockDropdown);
+
+            // Full-screen catcher just below the panel: any click outside folds it. Both live at the
+            // end of the root canvas (no nested canvases), so they draw above every HUD element.
+            clockSource = clock;
+            clockBlocker = FixtureUiFactory.Rect(canvasRoot.transform, "Clock Dropdown Blocker",
+                Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+            var catcher = clockBlocker.gameObject.AddComponent<Image>();
+            catcher.color = Color.clear;
+            clockBlocker.gameObject.AddComponent<Button>().onClick.AddListener(CloseClockDropdown);
+            clockBlocker.gameObject.SetActive(false);
+
+            // Placed under the clock's bottom edge each time it opens.
+            clockDropdown = FixtureUiFactory.Rect(canvasRoot.transform, "Clock Dropdown", new Vector2(.5f, .5f),
+                new Vector2(.5f, .5f), Vector2.zero, Vector2.zero);
+            clockDropdown.pivot = new Vector2(0, 1);
+            var surface = Surface(clockDropdown, Color.white); surface.raycastTarget = true;
+            var shadow = clockDropdown.gameObject.AddComponent<Shadow>();
+            shadow.effectColor = new Color(.06f, .14f, .25f, .18f); shadow.effectDistance = new Vector2(0, -3);
+            TextAt(Top(clockDropdown, "Caption", 6, 18, 12, 12), "시각 조정", 11).color = FixtureUiPalette.Muted;
+            var columns = FixtureUiFactory.Rect(clockDropdown, "Columns", Vector2.zero, Vector2.one,
+                new Vector2(10, 8), new Vector2(-10, -28));
+            clockHourInput = BuildClockSpinner(columns, "Hour", 0, .44f, HourStep, 23);
+            FixtureUiFactory.Text(FixtureUiFactory.Rect(columns, "Colon", new Vector2(.44f, 0),
+                new Vector2(.56f, 1), Vector2.zero, Vector2.zero), "Label", ":", 18, FixtureUiPalette.Ink,
+                TextAnchor.MiddleCenter, FontStyle.Bold);
+            clockMinuteInput = BuildClockSpinner(columns, "Minute", .56f, 1, MinuteStep, 59);
+            clockDropdown.gameObject.SetActive(false);
+        }
+
+        private InputField BuildClockSpinner(RectTransform columns, string name, float from, float to, int step, int max)
+        {
+            var column = FixtureUiFactory.Rect(columns, name, new Vector2(from, 0), new Vector2(to, 1), Vector2.zero, Vector2.zero);
+            UiButton(FixtureUiFactory.Rect(column, "Up", new Vector2(0, 1), Vector2.one, new Vector2(0, -28), Vector2.zero),
+                "▲", () => StepClock(step));
+            UiButton(FixtureUiFactory.Rect(column, "Down", Vector2.zero, new Vector2(1, 0), Vector2.zero, new Vector2(0, 28)),
+                "▼", () => StepClock(-step));
+            var field = DefaultControls.CreateInputField(new DefaultControls.Resources());
+            field.name = name + " Input"; field.transform.SetParent(column, false);
+            var rect = (RectTransform)field.transform;
+            rect.anchorMin = Vector2.zero; rect.anchorMax = Vector2.one;
+            rect.offsetMin = new Vector2(0, 32); rect.offsetMax = new Vector2(0, -32);
+            var input = field.GetComponent<InputField>();
+            // Visible box on the white panel, matching the other HUD controls.
+            var box = field.GetComponent<Image>();
+            box.sprite = FixtureUiFactory.RoundedSprite(); box.type = Image.Type.Sliced;
+            box.color = FixtureUiPalette.Canvas;
+            var colors = input.colors;
+            colors.normalColor = Color.white; colors.highlightedColor = new Color(.92f, .95f, 1);
+            colors.selectedColor = new Color(.86f, .92f, 1); colors.pressedColor = colors.selectedColor;
+            input.colors = colors;
+            // The default text rect keeps ~13px of padding; fill the box so the digits are not clipped.
+            var digits = input.textComponent;
+            digits.rectTransform.offsetMin = new Vector2(4, 0); digits.rectTransform.offsetMax = new Vector2(-4, 0);
+            digits.font = FixtureUiFactory.Font;
+            digits.fontSize = 20;
+            digits.fontStyle = FontStyle.Bold;
+            digits.color = FixtureUiPalette.Ink;
+            digits.alignment = TextAnchor.MiddleCenter;
+            digits.horizontalOverflow = HorizontalWrapMode.Overflow;
+            digits.verticalOverflow = VerticalWrapMode.Overflow;
+            ((Text)input.placeholder).text = "";
+            input.characterLimit = 2;
+            input.contentType = InputField.ContentType.IntegerNumber;
+            input.onEndEdit.AddListener(value => {
+                if (input.wasCanceled) { RefreshClockDropdown(true); return; }
+                if (!int.TryParse(value, out int number) || number < 0 || number > max)
+                    ShowControlFeedback(max == 23 ? "시는 0~23으로 입력하세요" : "분은 0~59로 입력하세요");
+                else if (ReadClockMinutes(out int hour, out int minute))
+                    ApplyClockMinutes(max == 23 ? number * 60 + minute : hour * 60 + number);
+                RefreshClockDropdown(true);
+            });
+            return input;
+        }
+
+        private void ToggleClockDropdown()
+        {
+            if (clockDropdown == null) return;
+            if (clockDropdown.gameObject.activeSelf) { CloseClockDropdown(); return; }
+            var root = (RectTransform)canvasRoot.transform;
+            var corners = new Vector3[4];
+            clockSource.GetWorldCorners(corners); // 0 bottom-left, 3 bottom-right
+            Vector2 left = root.InverseTransformPoint(corners[0]), right = root.InverseTransformPoint(corners[3]);
+            clockDropdown.sizeDelta = new Vector2(Mathf.Max(140, right.x - left.x), 140);
+            clockDropdown.anchoredPosition = left + new Vector2(0, -6);
+            clockBlocker.gameObject.SetActive(true);
+            clockBlocker.SetAsLastSibling();
+            clockDropdown.gameObject.SetActive(true);
+            clockDropdown.SetAsLastSibling();
+            RefreshClockDropdown(true);
+            Debug.Log("CAMPUS_CLOCK_DROPDOWN open cozy=" + (PhysicalLidarSource.ApplyClockTime != null) +
+                " clock=" + (PhysicalLidarSource.ReadClock?.Invoke() ?? "none"));
+        }
+
+        private void CloseClockDropdown()
+        {
+            if (clockDropdown == null) return;
+            clockDropdown.gameObject.SetActive(false);
+            clockBlocker.gameObject.SetActive(false);
+            if (EventSystem.current != null) EventSystem.current.SetSelectedGameObject(null);
+        }
+
+        private void StepClock(int minutes)
+        {
+            if (ReadClockMinutes(out int hour, out int minute)) ApplyClockMinutes(hour * 60 + minute + minutes);
+            RefreshClockDropdown(true);
+        }
+
+        private void ApplyClockMinutes(int total)
+        {
+            total = ((total % 1440) + 1440) % 1440;
+            if (PhysicalLidarSource.ApplyClockTime == null || !PhysicalLidarSource.ApplyClockTime(total / 60, total % 60))
+                ShowControlFeedback("COZY 시간을 찾지 못해 시각을 바꾸지 못했습니다");
+            RefreshEnvironmentControls();
+        }
+
+        private static bool ReadClockMinutes(out int hour, out int minute)
+        {
+            hour = minute = 0;
+            string value = PhysicalLidarSource.ReadClock?.Invoke();
+            int colon = value?.IndexOf(':') ?? -1;
+            return colon > 0 && int.TryParse(value.Substring(0, colon), out hour) &&
+                int.TryParse(value.Substring(colon + 1), out minute);
+        }
+
+        // Follows the running clock, except in a field that is being typed in.
+        private void RefreshClockDropdown(bool force = false)
+        {
+            if (clockDropdown == null || !clockDropdown.gameObject.activeSelf || !ReadClockMinutes(out int hour, out int minute)) return;
+            if (force || !clockHourInput.isFocused) clockHourInput.text = hour.ToString("00");
+            if (force || !clockMinuteInput.isFocused) clockMinuteInput.text = minute.ToString("00");
+        }
+
+        // Same white outlined speed text for the single follow view and every fleet pane.
+        private static Text SpeedReadout(RectTransform panel)
+        {
+            var speed = TextAt(Top(panel, "Speed", 0, 44, 12, 12), "", 20, true);
+            speed.color = Color.white;
+            var outline = speed.gameObject.AddComponent<Outline>();
+            outline.effectColor = new Color(0, 0, 0, .85f);
+            outline.effectDistance = new Vector2(1, -1);
+            var shadow = speed.gameObject.AddComponent<Shadow>();
+            shadow.effectColor = new Color(0, 0, 0, .35f);
+            shadow.effectDistance = new Vector2(2, -2);
+            return speed;
+        }
+
+        private static string SpeedText(IOperatorVehicle vehicle)
+        {
+            var body = vehicle?.VehicleBody;
+            return (body != null ? (body.linearVelocity.magnitude * 3.6f).ToString("0") : "—") + " km/h";
+        }
+
         // Top-right edge of the live map. The switch only changes which cameras draw the map area.
         private Text overviewCaption;
 
@@ -702,6 +881,8 @@ namespace InhaExpress.Client.Presentation
             fleetDividers = new RectTransform[3];
             fleetBadges = new RectTransform[3];
             fleetBadgeLabels = new Text[3];
+            fleetSpeedPanels = new RectTransform[3];
+            fleetSpeeds = new Text[3];
             var paper = FixtureUiPalette.Canvas; paper.a = 1;
             for (int i = 0; i < fleetDividers.Length; i++)
             {
@@ -724,8 +905,13 @@ namespace InhaExpress.Client.Presentation
                 var button = fleetBadges[i].gameObject.AddComponent<Button>(); button.targetGraphic = surface;
                 button.onClick.AddListener(() => {
                     var vehicle = OperatorControls?.FleetPaneVehicle(index);
-                    if (vehicle != null) OperatorControls.SelectVehicle(vehicle.OperatorVehicleId);
+                    if (vehicle != null) FocusVehicle(vehicle.OperatorVehicleId);
                 });
+                // Bottom-left of each pane, placed exactly like the single follow view readout.
+                fleetSpeedPanels[i] = FixtureUiFactory.Rect(fleetLayer, "Vehicle Speed " + (i + 1), Vector2.zero, Vector2.zero,
+                    new Vector2(12, 12), new Vector2(202, 56));
+                fleetSpeeds[i] = SpeedReadout(fleetSpeedPanels[i]);
+                fleetSpeeds[i].raycastTarget = false;
             }
             fleetLayer.gameObject.SetActive(false);
             var captionRect = FixtureUiFactory.Rect(desktopMap, "Overview caption", Vector2.up, Vector2.up,
@@ -762,6 +948,39 @@ namespace InhaExpress.Client.Presentation
             RefreshFleetView();
         }
 
+        /// <summary>
+        /// Selected card inverts: vehicle color fills the card and all text turns white.
+        /// The "선택됨" text prefix stays so the state is not carried by color alone.
+        /// </summary>
+        private void ApplyFleetCardPalette(int i, bool selected, bool lowBattery)
+        {
+            var soft = new Color(1, 1, 1, .82f);
+            var alert = new Color(.8f, .15f, .12f);
+            if (fleetSurfaces != null && i < fleetSurfaces.Length) fleetSurfaces[i].color = selected ? VehicleColors[i] : Color.white;
+            if (fleetIdLabels != null && i < fleetIdLabels.Length && fleetIdLabels[i] != null)
+                fleetIdLabels[i].color = selected ? Color.white : VehicleColors[i];
+            fleetCards[i].color = selected ? Color.white : FixtureUiPalette.Ink;
+            if (fleetDetails != null && i < fleetDetails.Length)
+                fleetDetails[i].color = selected ? (lowBattery ? new Color(1, .86f, .55f) : soft) : (lowBattery ? alert : FixtureUiPalette.Muted);
+            if (fleetRoutes != null && i < fleetRoutes.Length) fleetRoutes[i].color = selected ? Color.white : FixtureUiPalette.Ink;
+            if (batteryLabels != null && i < batteryLabels.Length && batteryLabels[i] != null)
+                batteryLabels[i].color = selected ? Color.white : FixtureUiPalette.Ink;
+            if (fleetBatteryTracks != null && i < fleetBatteryTracks.Length && fleetBatteryTracks[i] != null)
+                fleetBatteryTracks[i].color = selected ? new Color(1, 1, 1, .3f) : BatteryTrackColor;
+            var battery = batteryIndicators != null && i < batteryIndicators.Length ? batteryIndicators[i] : null;
+            if (battery != null && battery.fillRect != null && battery.fillRect.TryGetComponent<Image>(out var fill))
+                fill.color = lowBattery ? FixtureUiPalette.Amber : selected ? Color.white : FixtureUiPalette.Green;
+        }
+
+        /// <summary>Selects and follows a vehicle, leaving the 4-pane fleet view first when it is open.</summary>
+        private void FocusVehicle(string id)
+        {
+            if (OperatorControls == null) return;
+            if (OperatorControls.FleetView) SetFleetView(false);
+            OperatorControls.SelectVehicle(id);
+            RefreshFleetView();
+        }
+
         private void SetFleetView(bool fleet)
         {
             if (OperatorControls == null) return;
@@ -794,9 +1013,11 @@ namespace InhaExpress.Client.Presentation
                 var vehicle = i < count ? OperatorControls.FleetPaneVehicle(i) : null;
                 fleetBadges[i].gameObject.SetActive(vehicle != null);
                 fleetDividers[i].gameObject.SetActive(vehicle != null);
+                fleetSpeedPanels[i].gameObject.SetActive(vehicle != null);
                 if (vehicle == null) continue;
                 var corner = new Vector2((float)(i + 1) / (count + 1), 1);
                 fleetBadges[i].anchorMin = fleetBadges[i].anchorMax = corner;
+                fleetSpeedPanels[i].anchorMin = fleetSpeedPanels[i].anchorMax = new Vector2(corner.x, 0);
                 {
                     fleetDividers[i].anchorMin = new Vector2(corner.x, 0);
                     fleetDividers[i].anchorMax = corner;
@@ -806,9 +1027,9 @@ namespace InhaExpress.Client.Presentation
                 fleetBadges[i].GetComponent<Image>().color = VehicleColors[color];
                 var pin = mapPins.Find(p => p.vehicleId == id);
                 bool present = !(vehicle is Component component && component == null) && vehicle.VehicleTransform != null;
-                var body = present ? vehicle.VehicleBody : null;
-                fleetBadgeLabels[i].text = (pin?.caption != null ? pin.caption.text : id) + " · " +
-                    (!present ? "차량 없음" : body != null ? (body.linearVelocity.magnitude * 3.6f).ToString("0") + " km/h" : "— km/h");
+                string caption = pin?.caption != null ? pin.caption.text : id;
+                fleetBadgeLabels[i].text = present ? caption : caption + " · 차량 없음";
+                fleetSpeeds[i].text = present ? SpeedText(vehicle) : "";
             }
         }
 
@@ -819,9 +1040,7 @@ namespace InhaExpress.Client.Presentation
             bool visible = vehicle != null && OperatorControls.IsFollowing && !OperatorControls.FleetView;
             selectedSpeed.transform.parent.parent.gameObject.SetActive(visible);
             if (!visible) return;
-            var body = vehicle.VehicleBody;
-            selectedSpeed.text =
-                (body != null ? (body.linearVelocity.magnitude * 3.6f).ToString("0") : "—") + " km/h";
+            selectedSpeed.text = SpeedText(vehicle);
         }
 
         private void RefreshQueue(CampusServerMap.SharedState state, bool online)
@@ -1549,13 +1768,13 @@ namespace InhaExpress.Client.Presentation
                 {
                     string id="V0"+(i+1); bool bound=controls.HasVehicle(id);
                     vehicleButtons[i].interactable=bound;
-                    bool selected=controls.SelectedVehicle?.OperatorVehicleId==id;
+                    // In the fleet view every vehicle has its own pane, so no card reads as "selected".
+                    bool selected=!controls.FleetView && controls.SelectedVehicle?.OperatorVehicleId==id;
                     vehicleButtons[i].SetIsOnWithoutNotify(selected);
                     automaticClients.TryGetValue(id, out var vehicleClient);
                     bool connected = vehicleClient != null && vehicleClient.Connected;
                     if (connected) connectedCount++;
                     fleetCards[i].text = (selected ? "선택됨 · " : "") + (connected ? "제어 연결됨" : "제어 미연결");
-                    if (fleetSurfaces != null) fleetSurfaces[i].color = selected ? new Color(.91f, .95f, 1) : Color.white;
                     if (fleetDetails != null) fleetDetails[i].text = vehicleClient != null
                         ? vehicleClient.Status : "—";
                     var serverVehicle=online && state?.vehicles!=null ? Array.Find(state.vehicles,v=>v.id==id) : null;
@@ -1590,7 +1809,7 @@ namespace InhaExpress.Client.Presentation
                             serverVehicle?.route_unity, serverVehicle?.route_progress_m ?? 0,
                             serverVehicle != null && serverVehicle.observation_fresh &&
                             serverVehicle.phase != "READY" && serverVehicle.phase != "CHARGING");
-                    fleetCards[i].color=selected ? FixtureUiPalette.Blue : FixtureUiPalette.Ink;
+                    ApplyFleetCardPalette(i, selected, hasBattery && serverVehicle.soc < .15f);
                 }
             }
             if (statCards != null) statCards[0].text = connectedCount + " / " + vehicleButtons.Length;

@@ -1,6 +1,8 @@
 # 구현 현황
 
-프로젝트 VERSION: 0.6.9.0 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
+프로젝트 VERSION: 0.6.10.0 · 아래 최신 검증/수정은 미커밋 작업이며 릴리스 완료를 뜻하지 않는다.
+
+2026-12-01 · 0.6.10.0 PC 관제 표시 개선(IMPLEMENTED, Unity 테스트 미실행): COZY 표시 시각 배속 1x(현실 시간)/20x/60x, "현재 시각" 클릭 시 시·분 입력·▲▼ 드롭다운, 전체 보기 차량별 좌하단 속도, 실행 중 노드/Stop/허브 디버그 큐브 숨김. 운행 시계·물리·센서는 변경 없음. dotnet 어셈블리 빌드만 통과했다.
 
 2026-11-29 · 0.6.7.1 Android APK 빌드 실패 수정(IMPLEMENTED, 실기기 미검증): 루트 `VERSION`이 IL2CPP C++ 컴파일에서 표준 헤더 `<version>`을 가리던 문제를 `Il2CppVersionHeaderGuard`(IL2CPP 빌드 동안만 임시 이동·항상 복구)로 해결했다. `InhaExpress > Build > Mobile Android APK`로 `artifacts/mobile-client/InhaMobil.apk` 생성을 확인했다. Build Profiles 창 경로와 단말 설치·실행은 확인하지 않았다.
 

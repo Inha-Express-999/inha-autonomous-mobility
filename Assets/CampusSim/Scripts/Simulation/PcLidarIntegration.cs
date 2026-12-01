@@ -32,7 +32,9 @@ namespace InhaExpress.Client.Simulation
             PhysicalLidarSource.Create = Attach;
             PhysicalLidarSource.ReadEnvironment = ReadEnvironment;
             PhysicalLidarSource.ApplyEnvironment = ApplyEnvironment;
-            PhysicalLidarSource.ReadClock = CozyOperatorWeather.ReadClock;
+            // Reading the clock also attaches the real-time rate, so 1x holds from the first frame.
+            PhysicalLidarSource.ReadClock = () => { CozyOperatorClock.Ensure(); return CozyOperatorWeather.ReadClock(); };
+            PhysicalLidarSource.ApplyClockTime = CozyOperatorClock.SetTime;
             PhysicalLidarSource.ReadClockScale = () => CozyOperatorClock.Scale;
             PhysicalLidarSource.ApplyClockScale = CozyOperatorClock.SetScale;
         }
