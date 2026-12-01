@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Unity.Cinemachine;
 using Unity.Cinemachine.TargetTracking;
 using UnityEngine;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
@@ -328,11 +329,16 @@ namespace InhaExpress.Client.Presentation
                 overviewCamera.CopyFrom(output);
                 overviewCamera.targetTexture = null;
                 overviewCamera.orthographic = true;
-                overviewCamera.nearClipPlane = .1f;
-                overviewCamera.farClipPlane = 2500;
+                // Tight clip range for depth precision; anti-aliasing keeps thin roads and edges clean.
+                overviewCamera.nearClipPlane = 1f;
+                overviewCamera.farClipPlane = 800;
                 overviewCamera.depth = output.depth + 1;
-                overviewCamera.allowHDR = false;
-                overviewCamera.allowMSAA = false;
+                overviewCamera.allowHDR = output.allowHDR;
+                overviewCamera.allowMSAA = true;
+                var data = overviewCamera.GetUniversalAdditionalCameraData();
+                data.antialiasing = UnityEngine.Rendering.Universal.AntialiasingMode.SubpixelMorphologicalAntiAliasing;
+                data.antialiasingQuality = UnityEngine.Rendering.Universal.AntialiasingQuality.High;
+                data.renderShadows = true;
             }
             var area = output.rect;
             // Fixed north-up campus coverage makes a vehicle's location legible.
@@ -347,7 +353,7 @@ namespace InhaExpress.Client.Presentation
             var center = FleetView ? fleetMapBounds.center : initialCenter;
             if (!FleetView && SelectedVehicle?.VehicleTransform != null)
                 center = SelectedVehicle.VehicleTransform.position;
-            overviewCamera.transform.SetPositionAndRotation(center + Vector3.up * 1000,
+            overviewCamera.transform.SetPositionAndRotation(center + Vector3.up * 400,
                 Quaternion.Euler(90, 0, 0));
             overviewCamera.enabled = true;
         }

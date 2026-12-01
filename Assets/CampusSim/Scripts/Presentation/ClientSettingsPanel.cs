@@ -20,16 +20,27 @@ namespace InhaExpress.Client.Presentation
         private Slider volumeSlider;
         private Action<bool> setModal;
         private Func<bool> ownsServer;
+        // Mobile only: the PC server connection and map display live here, not on the call screen.
+        private Func<string> currentServer, connectionStatus;
+        private Func<string, string> connectServer;
+        private InputField serverField;
+        private Text serverStatus;
+        private readonly Button[] vegetationButtons = new Button[2];
         private GameObject previousSelection;
         private string preferences;
         private bool mobile, savedChanges, muted, reducedTextures;
         private int frameRate, defaultRate, defaultVsync, defaultTextureLimit;
         private float volume, defaultVolume;
 
+        /// <param name="connectServer">Mobile: connects to the typed address; returns an error message or null.</param>
         public static ClientSettingsPanel Create(RectTransform parent, CanvasGroup content, bool mobile, Action<bool> setModal,
-            Func<bool> ownsServer)
+            Func<bool> ownsServer, Func<string> currentServer = null, Func<string, string> connectServer = null,
+            Func<string> connectionStatus = null)
         {
             var panel = parent.gameObject.AddComponent<ClientSettingsPanel>();
+            panel.currentServer = currentServer;
+            panel.connectServer = connectServer;
+            panel.connectionStatus = connectionStatus;
             panel.content = content;
             panel.mobile = mobile;
             panel.setModal = setModal;
@@ -44,7 +55,11 @@ namespace InhaExpress.Client.Presentation
             return panel;
         }
 
-        public void OpenSettings() => Open(settings, close.gameObject);
+        public void OpenSettings()
+        {
+            if (serverField != null) serverField.text = currentServer?.Invoke() ?? "";
+            Open(settings, close.gameObject);
+        }
         public void ConfirmQuit()
         {
             quitExplanation.gameObject.SetActive(!mobile && ownsServer());
@@ -104,12 +119,15 @@ namespace InhaExpress.Client.Presentation
             scroll.horizontal = false;
             scroll.movementType = ScrollRect.MovementType.Clamped;
             scroll.viewport = viewport;
-            var rows = Row(viewport, "Settings Content", 0, 502, 0, 0);
+            bool connection = mobile && connectServer != null;
+            float top = connection ? 296 : 0;
+            var rows = Row(viewport, "Settings Content", 0, 502 + top, 0, 0);
             rows.pivot = new Vector2(.5f, 1);
             rows.anchoredPosition = Vector2.zero;
             scroll.content = rows;
+            if (connection) BuildMobileSections(rows);
 
-            var graphics = Section(rows, "그래픽", 0, 232);
+            var graphics = Section(rows, "그래픽", top, 232);
             Label(Row(graphics, "Frame Rate Title", 50, 24, 16, 16), "프레임 제한", 15);
             var fps = Row(graphics, "Frame Rate Options", 78, 44, 16, 16);
             string[] fpsLabels = { "기본", "30 FPS", "60 FPS" };
@@ -126,7 +144,7 @@ namespace InhaExpress.Client.Presentation
             textureButtons[1] = MakeButton(Segment(texture, "Texture Reduced", 1, 2), "절약",
                 () => { reducedTextures = true; SaveValues(); });
 
-            var sound = Section(rows, "사운드", 244, 142);
+            var sound = Section(rows, "사운드", top + 244, 142);
             Label(Row(sound, "Volume Title", 48, 24, 16, 100), "전체 음량", 15);
             volumeValue = Label(Right(sound, "Volume Value", 48, 72, 24, 16), "", 15, bold: true);
             volumeValue.alignment = TextAnchor.MiddleRight;
@@ -134,9 +152,67 @@ namespace InhaExpress.Client.Presentation
             mute = MakeButton(Right(sound, "Mute", 78, 100, 44, 16), "",
                 () => { muted = !muted; SaveValues(); });
 
-            var other = Section(rows, "기타", 398, 104);
+            var other = Section(rows, "기타", top + 398, 104);
             Label(Row(other, "App Version", 48, 44, 16, 138), $"앱 버전  v{Application.version}", 15);
             MakeButton(Right(other, "Reset Settings", 48, 108, 44, 16), "기본값 복원", ResetSettings);
+        }
+
+        private void BuildMobileSections(RectTransform rows)
+        {
+            var server = Section(rows, "서버 연결", 0, 172);
+            Label(Row(server, "Server Hint", 46, 22, 16, 16), "PC 관제 화면에 표시된 서버 주소를 입력하세요", 13).color = FixtureUiPalette.Muted;
+            var field = DefaultControls.CreateInputField(new DefaultControls.Resources());
+            field.name = "PC Server Address"; field.transform.SetParent(Row(server, "Server Address", 74, 44, 16, 104), false);
+            var fieldRect = (RectTransform)field.transform;
+            fieldRect.anchorMin = Vector2.zero; fieldRect.anchorMax = Vector2.one; fieldRect.offsetMin = fieldRect.offsetMax = Vector2.zero;
+            var fieldBox = field.GetComponent<Image>();
+            Round(fieldBox, .55f);
+            fieldBox.color = FixtureUiPalette.Surface;
+            var fieldEdge = field.AddComponent<Outline>();
+            fieldEdge.effectColor = FixtureUiPalette.Line; fieldEdge.effectDistance = new Vector2(1, -1);
+            serverField = field.GetComponent<InputField>();
+            var fieldText = serverField.textComponent.rectTransform;
+            fieldText.offsetMin = new Vector2(14, 6); fieldText.offsetMax = new Vector2(-14, -6);
+            ((Text)serverField.placeholder).rectTransform.offsetMin = fieldText.offsetMin;
+            ((Text)serverField.placeholder).rectTransform.offsetMax = fieldText.offsetMax;
+            serverField.textComponent.alignment = TextAnchor.MiddleLeft;
+            ((Text)serverField.placeholder).alignment = TextAnchor.MiddleLeft;
+            ((Text)serverField.placeholder).color = FixtureUiPalette.Muted;
+            serverField.textComponent.font = FixtureUiFactory.Font; serverField.textComponent.fontSize = 15;
+            serverField.textComponent.color = FixtureUiPalette.Ink;
+            ((Text)serverField.placeholder).font = FixtureUiFactory.Font;
+            ((Text)serverField.placeholder).text = "예: 192.168.0.10:8765";
+            serverField.keyboardType = TouchScreenKeyboardType.URL;
+            serverField.characterLimit = 200;
+            var connect = MakeButton(Right(server, "Connect Server", 74, 80, 44, 16), "연결", () => {
+                string error = connectServer(serverField.text);
+                if (serverStatus != null) serverStatus.text = error ?? "연결하는 중…";
+            });
+            ((Image)connect.targetGraphic).color = FixtureUiPalette.BlueStrong;
+            connect.GetComponentInChildren<Text>().color = Color.white;
+            serverStatus = Label(Row(server, "Server Status", 126, 30, 16, 16), "", 13);
+            serverStatus.color = FixtureUiPalette.Muted;
+
+            var display = Section(rows, "지도 표시", 184, 100);
+            Label(Row(display, "Vegetation Title", 50, 36, 16, 196), "나무·잔디", 15);
+            var options = Right(display, "Vegetation Options", 46, 176, 40, 16);
+            vegetationButtons[0] = MakeButton(Segment(options, "Vegetation On", 0, 2), "표시", () => SetVegetation(true));
+            vegetationButtons[1] = MakeButton(Segment(options, "Vegetation Off", 1, 2), "숨김", () => SetVegetation(false));
+            RefreshVegetation();
+        }
+
+        private void SetVegetation(bool visible)
+        {
+            InhaExpress.Client.MapClient.VegetationDisplaySettings.SetMobileVisible(visible);
+            RefreshVegetation();
+        }
+
+        private void RefreshVegetation()
+        {
+            bool visible = InhaExpress.Client.MapClient.VegetationDisplaySettings.MobileVisible;
+            if (vegetationButtons[0] == null) return;
+            SetChoice(vegetationButtons[0], visible);
+            SetChoice(vegetationButtons[1], !visible);
         }
 
         private void BuildSlider(RectTransform rect)
@@ -239,6 +315,15 @@ namespace InhaExpress.Client.Presentation
         private void LateUpdate()
         {
             if (overlay == null || !overlay.gameObject.activeSelf) return;
+            if (serverStatus != null && connectionStatus != null && !serverField.isFocused)
+            {
+                string line = connectionStatus();
+                if (!string.IsNullOrEmpty(line))
+                {
+                    serverStatus.text = line;
+                    serverStatus.color = line.StartsWith("●", StringComparison.Ordinal) ? FixtureUiPalette.Green : FixtureUiPalette.Muted;
+                }
+            }
             if (Keyboard.current?.escapeKey.wasPressedThisFrame == true) Close();
             else dialogFade.alpha = Mathf.MoveTowards(dialogFade.alpha, 1, Time.unscaledDeltaTime / .16f);
         }
@@ -250,7 +335,8 @@ namespace InhaExpress.Client.Presentation
 
         private void Layout()
         {
-            Place(settings, 484, 618);
+            // Mobile: a taller bottom sheet so the sections read without cramped scrolling.
+            Place(settings, 484, mobile ? Mathf.Max(618, overlay.rect.height * .86f) : 618);
             Place(quitDialog, 416, quitExplanation.gameObject.activeSelf ? 212 : 152);
         }
 

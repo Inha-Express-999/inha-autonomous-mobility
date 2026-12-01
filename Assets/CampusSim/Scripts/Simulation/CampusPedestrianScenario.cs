@@ -18,7 +18,7 @@ namespace InhaExpress.Client.Simulation
         {
             active = null;
             PedestrianScenarioActions.SpawnAhead = Spawn;
-            PedestrianScenarioActions.ReadStatus = () => active == null ? "차량 앞 도로에 보행자를 등장시킵니다" :
+            PedestrianScenarioActions.ReadStatus = () => active == null ? "" :
                 active.Actor == null ? "횡단 완료 · 차량 안전 확인 후 재출발" :
                 active.Actor.GetComponent<SyntheticPedestrianWalker>().IsWaiting ? "주변을 살피는 중 · 5초 후 횡단" :
                 "보행자 횡단 중 · 차량 안전 확인";
