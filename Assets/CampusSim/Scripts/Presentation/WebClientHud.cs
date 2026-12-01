@@ -102,7 +102,25 @@ namespace InhaExpress.Client.Presentation
         private Text[] fleetBadgeLabels, fleetSpeeds;
         private RectTransform[] fleetSpeedPanels;
         private Button pedestrianSpawnButton;
-        private Text pedestrianHint, policyHint;
+        private Text pedestrianHint, policyHint, crowdToggleLabel;
+        private Button crowdToggle;
+
+        private void ToggleCrowd()
+        {
+            if (crowdOverlay == null) return;
+            crowdOverlay.Visible = !crowdOverlay.Visible;
+            RefreshCrowdToggle();
+            ShowControlFeedback(crowdOverlay.Visible ? "혼잡도 표시를 켰습니다" : "혼잡도 표시를 껐습니다", OperatorAlertLevel.Info);
+        }
+
+        private void RefreshCrowdToggle()
+        {
+            if (crowdToggle == null) return;
+            bool on = crowdOverlay == null || crowdOverlay.Visible;
+            crowdToggleLabel.text = on ? "● 표시 중" : "○ 숨김";
+            crowdToggle.GetComponent<Image>().color = on ? FixtureUiPalette.Blue : FixtureUiPalette.Canvas;
+            crowdToggleLabel.color = on ? Color.white : FixtureUiPalette.Ink;
+        }
         private static readonly string[] WeatherKeys = { "clear", "fog", "rain", "snow" };
         private static readonly string[] WeatherLabels = { "맑음", "안개", "비", "눈" };
         private static readonly string[] WeatherRoads = { "dry", "dry", "wet", "snow" };
@@ -451,6 +469,7 @@ namespace InhaExpress.Client.Presentation
             desktopMap = FixtureUiFactory.Rect(workspace, "Map Viewport", Vector2.zero, Vector2.one,
                 new Vector2(20, MapBottom), new Vector2(-20, -184));
             desktopMap.gameObject.AddComponent<RectMask2D>();
+            BuildOverviewInset();
             // Crowd prior sits below the vehicle routes. PC only; mobile never builds it.
             var crowdLayer = FixtureUiFactory.Rect(desktopMap, "Crowd Prior Roads", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
             crowdOverlay = crowdLayer.gameObject.AddComponent<CampusCrowdOverlay>();
@@ -569,12 +588,16 @@ namespace InhaExpress.Client.Presentation
             plannerDropdown = PolicyDropdown(Top(card, "Planner", 80, 32, 16, 16), "경로 탐색",
                 "Route Planner Dropdown", new List<string> { "A*", "Dijkstra" });
             plannerDropdown.onValueChanged.AddListener(index => StartCoroutine(ChangePlanner(index == 0 ? "astar" : "dijkstra")));
-            Surface(Top(card, "Divider", 122, 1, 16, 16), FixtureUiPalette.Line, false);
-            disconnectStatus = TextAt(Top(card, "Vehicle Link State", 130, 20, 16, 16), "", 12, true);
+            Surface(Top(card, "Divider", 120, 1, 16, 16), FixtureUiPalette.Line, false);
+            // 트리거: scenario events the operator fires during a demo.
+            TextAt(Top(card, "Trigger Title", 128, 20, 16, 16), "트리거", 13, true);
+            disconnectStatus = TextAt(RightTop(card, "Vehicle Link State", 128, 200, 20, 16), "", 11);
+            disconnectStatus.alignment = TextAnchor.MiddleRight;
+            disconnectStatus.color = FixtureUiPalette.Muted;
             disconnectStatus.resizeTextForBestFit = true;
             disconnectStatus.resizeTextMinSize = 9;
-            disconnectStatus.resizeTextMaxSize = 12;
-            var actions = Top(card, "Vehicle Actions", 154, 34, 16, 16);
+            disconnectStatus.resizeTextMaxSize = 11;
+            var actions = Top(card, "Vehicle Actions", 152, 34, 16, 16);
             pedestrianSpawnButton = UiButton(FixtureUiFactory.Rect(actions, "Pedestrian Spawn", Vector2.zero,
                 new Vector2(.5f, 1), Vector2.zero, new Vector2(-4, 0)), "보행자 등장", SpawnPedestrian);
             pedestrianSpawnButton.interactable = false;
@@ -582,11 +605,16 @@ namespace InhaExpress.Client.Presentation
                 Vector2.one, new Vector2(4, 0), Vector2.zero), "서버 끊김", ToggleServerConnection);
             disconnectLabel = disconnectButton.GetComponentInChildren<Text>();
             // Why the pedestrian action is unavailable, or what it is doing now.
-            pedestrianHint = TextAt(Top(card, "Pedestrian Hint", 192, 18, 16, 16), "", 11);
+            pedestrianHint = TextAt(Top(card, "Pedestrian Hint", 188, 18, 16, 16), "", 11);
             pedestrianHint.color = FixtureUiPalette.Muted;
             pedestrianHint.resizeTextForBestFit = true; pedestrianHint.resizeTextMinSize = 9; pedestrianHint.resizeTextMaxSize = 11;
-            Surface(Top(card, "Legend Divider", 218, 1, 16, 16), FixtureUiPalette.Line, false);
-            BuildCrowdLegend(Top(card, "Crowd Legend", 228, 16, 16, 16));
+            Surface(Top(card, "Legend Divider", 212, 1, 16, 16), FixtureUiPalette.Line, false);
+            // Crowd prior display on/off; the roads fade rather than pop (CampusCrowdOverlay).
+            TextAt(Top(card, "Crowd Title", 220, 30, 16, 140), "혼잡도", 13, true);
+            crowdToggle = UiButton(RightTop(card, "Crowd Toggle", 220, 120, 30, 16), "", ToggleCrowd);
+            crowdToggleLabel = crowdToggle.GetComponentInChildren<Text>();
+            BuildCrowdLegend(Top(card, "Crowd Legend", 256, 16, 16, 16));
+            RefreshCrowdToggle();
         }
 
         // COZY time of day only: sky, the header clock and the crowd prior that follows it.
@@ -905,6 +933,32 @@ namespace InhaExpress.Client.Presentation
         {
             var body = vehicle?.VehicleBody;
             return (body != null ? (body.linearVelocity.magnitude * 3.6f).ToString("0") : "—") + " km/h";
+        }
+
+        // Follow-view minimap: the overview camera renders to a texture shown in a rounded frame
+        // (a camera viewport itself cannot have rounded corners). Drawn under routes and pins.
+        private RectTransform overviewInset;
+        private RawImage overviewInsetImage;
+
+        private void BuildOverviewInset()
+        {
+            overviewInset = FixtureUiFactory.Rect(desktopMap, "Overview Inset", Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
+            var border = overviewInset.gameObject.AddComponent<Image>();
+            border.sprite = FixtureUiFactory.RoundedSprite(); border.type = Image.Type.Sliced;
+            border.pixelsPerUnitMultiplier = .6f;   // larger corner radius
+            border.color = Color.white; border.raycastTarget = false;
+            var shadow = overviewInset.gameObject.AddComponent<Shadow>();
+            shadow.effectColor = new Color(.06f, .14f, .25f, .25f); shadow.effectDistance = new Vector2(0, -3);
+            var clip = FixtureUiFactory.Rect(overviewInset, "Rounded Clip", Vector2.zero, Vector2.one, new Vector2(2, 2), new Vector2(-2, -2));
+            var shape = clip.gameObject.AddComponent<Image>();
+            shape.sprite = FixtureUiFactory.RoundedSprite(); shape.type = Image.Type.Sliced;
+            shape.pixelsPerUnitMultiplier = .66f; shape.raycastTarget = false;
+            clip.gameObject.AddComponent<Mask>().showMaskGraphic = false;
+            overviewInsetImage = FixtureUiFactory.Rect(clip, "Overview", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero)
+                .gameObject.AddComponent<RawImage>();
+            overviewInsetImage.raycastTarget = false;
+            overviewInset.SetAsFirstSibling();
+            overviewInset.gameObject.SetActive(false);
         }
 
         // Top-right edge of the live map. The switch only changes which cameras draw the map area.
@@ -2246,7 +2300,7 @@ namespace InhaExpress.Client.Presentation
             if (inset && OperatorControls.OverviewCamera != null)
             {
                 projectionCamera = OperatorControls.OverviewCamera;
-                var screenRect = projectionCamera.rect;
+                var screenRect = OperatorControls.OverviewScreenRect;
                 var safe = Screen.safeArea;
                 view = new Rect((screenRect.x * Screen.width - safe.x) / safe.width,
                     (screenRect.y * Screen.height - safe.y) / safe.height,
@@ -2266,6 +2320,19 @@ namespace InhaExpress.Client.Presentation
                     clip.anchorMin = new Vector2((view.x - area.x) / area.width, (view.y - area.y) / area.height);
                     clip.anchorMax = new Vector2((view.xMax - area.x) / area.width, (view.yMax - area.y) / area.height);
                     clip.offsetMin = clip.offsetMax = Vector2.zero;
+                }
+            }
+            if (overviewInset != null)
+            {
+                var texture = inset ? OperatorControls.OverviewTexture : null;
+                overviewInset.gameObject.SetActive(texture != null);
+                if (texture != null)
+                {
+                    var area = MapViewport;
+                    overviewInset.anchorMin = new Vector2((view.x - area.x) / area.width, (view.y - area.y) / area.height);
+                    overviewInset.anchorMax = new Vector2((view.xMax - area.x) / area.width, (view.yMax - area.y) / area.height);
+                    overviewInset.offsetMin = overviewInset.offsetMax = Vector2.zero;
+                    if (overviewInsetImage.texture != texture) overviewInsetImage.texture = texture;
                 }
             }
             if (inset && overviewCaption != null && desktopMap != null)

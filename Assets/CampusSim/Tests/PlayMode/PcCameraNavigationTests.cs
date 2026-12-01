@@ -213,13 +213,13 @@ namespace InhaExpress.Client.Tests
                 yield return null;
                 yield return null;
                 Assert.That(controls.OverviewCamera.enabled, Is.True);
-                Assert.That(controls.OverviewCamera.rect.width, Is.LessThan(camera.rect.width * .3f));
+                Assert.That(controls.OverviewScreenRect.width, Is.LessThan(camera.rect.width * .3f));
                 Assert.That(controls.OverviewCamera.orthographicSize, Is.EqualTo(65f));
                 var vehiclePoint = controls.OverviewCamera.WorldToViewportPoint(controls.SelectedVehicle.VehicleTransform.position);
                 Assert.That(vehiclePoint.x, Is.EqualTo(.5f).Within(.001f));
                 Assert.That(vehiclePoint.y, Is.EqualTo(.5f).Within(.001f));
-                Assert.That(controls.OverviewCamera.rect.xMin, Is.GreaterThanOrEqualTo(camera.rect.xMin));
-                Assert.That(controls.OverviewCamera.rect.yMax, Is.LessThanOrEqualTo(camera.rect.yMax));
+                Assert.That(controls.OverviewScreenRect.xMin, Is.GreaterThanOrEqualTo(camera.rect.xMin));
+                Assert.That(controls.OverviewScreenRect.yMax, Is.LessThanOrEqualTo(camera.rect.yMax));
                 controls.DeselectVehicle();
                 yield return null;
                 yield return null;

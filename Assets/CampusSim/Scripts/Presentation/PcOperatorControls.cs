@@ -64,6 +64,11 @@ namespace InhaExpress.Client.Presentation
         private readonly List<FleetPane> fleetPanes = new List<FleetPane>();
         private Camera overviewCamera;
         public Camera OverviewCamera => overviewCamera;
+        /// <summary>Normalized screen area the overview occupies (inset or fleet map pane).</summary>
+        public Rect OverviewScreenRect { get; private set; }
+        /// <summary>Follow inset only: the overview renders here so the HUD can show it with rounded corners.</summary>
+        public RenderTexture OverviewTexture => FleetView ? null : overviewTexture;
+        private RenderTexture overviewTexture;
         private float fleetDistance = 8;
         private bool outputEnabledBeforeFleet;
         public bool FleetView { get; private set; }
@@ -344,9 +349,28 @@ namespace InhaExpress.Client.Presentation
             // Fixed north-up campus coverage makes a vehicle's location legible.
             float insetHeight = area.height * .72f;
             float insetWidth = Mathf.Min(area.width * .27f, insetHeight * Screen.height / Mathf.Max(1, Screen.width));
-            overviewCamera.rect = FleetView
+            var screenRect = FleetView
                 ? new Rect(area.x, area.y, area.width / (fleetPanes.Count + 1), area.height)
                 : new Rect(area.x + area.width * .01f, area.yMax - insetHeight - area.height * .025f, insetWidth, insetHeight);
+            OverviewScreenRect = screenRect;
+            if (FleetView)
+            {
+                if (overviewCamera.targetTexture != null) overviewCamera.targetTexture = null;
+                overviewCamera.rect = screenRect;
+            }
+            else
+            {
+                int width = Mathf.Max(16, Mathf.RoundToInt(screenRect.width * Screen.width));
+                int height = Mathf.Max(16, Mathf.RoundToInt(screenRect.height * Screen.height));
+                if (overviewTexture == null || overviewTexture.width != width || overviewTexture.height != height)
+                {
+                    overviewCamera.targetTexture = null;
+                    if (overviewTexture != null) { overviewTexture.Release(); Destroy(overviewTexture); }
+                    overviewTexture = new RenderTexture(width, height, 24) { name = "PC overview inset", antiAliasing = 4 };
+                }
+                overviewCamera.targetTexture = overviewTexture;
+                overviewCamera.rect = new Rect(0, 0, 1, 1);
+            }
             overviewCamera.ResetAspect();
             overviewCamera.orthographicSize = FleetView ? Mathf.Max(fleetMapBounds.size.z * .5f,
                 fleetMapBounds.size.x * .5f / Mathf.Max(.01f, overviewCamera.aspect)) * 1.06f : 65f;
@@ -577,6 +601,7 @@ namespace InhaExpress.Client.Presentation
             if (mapCamera != null) Destroy(mapCamera.gameObject);
             if (stabilizedTarget != null) Destroy(stabilizedTarget.gameObject);
             if (overviewCamera != null) Destroy(overviewCamera.gameObject);
+            if (overviewTexture != null) { overviewTexture.Release(); Destroy(overviewTexture); }
             foreach (var pane in fleetPanes)
                 if (pane.camera != null)
                 {

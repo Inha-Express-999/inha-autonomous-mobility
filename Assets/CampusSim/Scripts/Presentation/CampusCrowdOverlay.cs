@@ -87,6 +87,13 @@ namespace InhaExpress.Client.Presentation
         private float cameraSize, cameraAspect;
         private readonly RaycastHit[] hits = new RaycastHit[32];
 
+        // Each road eases in when it becomes CAUTION/AVOID and eases out when it clears, and the
+        // whole layer eases with the operator toggle, so congestion never pops on or off.
+        private const float FadeSeconds = .8f;
+        private sealed class RoadFade { public string level; public float alpha; public bool shown; }
+        private readonly Dictionary<string, RoadFade> fades = new Dictionary<string, RoadFade>();
+        private float layerAlpha = 1;
+
         public bool ShowOverview
         {
             set { if (overview == value) return; overview = value; SetVerticesDirty(); }
@@ -168,6 +175,20 @@ namespace InhaExpress.Client.Presentation
 
         private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
 
+        // Marks which roads should be visible for the newest snapshot (null clears all).
+        private void UpdateTargets()
+        {
+            foreach (var fade in fades.Values) fade.shown = false;
+            if (latest?.roads == null) return;
+            foreach (var road in latest.roads)
+            {
+                if (!fades.TryGetValue(road.road_id, out var fade))
+                    fades.Add(road.road_id, fade = new RoadFade());
+                fade.level = road.level;
+                fade.shown = true;
+            }
+        }
+
         private IEnumerator Run()
         {
             while (roads.Count == 0)
@@ -200,9 +221,10 @@ namespace InhaExpress.Client.Presentation
                         {
                             latest = ParseCrowd(request.downloadHandler.text, map.geometryHash);
                             receivedAt = Time.unscaledTime;
+                            UpdateTargets();
                             SetVerticesDirty();
                         }
-                        catch (ArgumentException) { latest = null; }
+                        catch (ArgumentException) { latest = null; UpdateTargets(); }
                     }
                 }
                 // Follow the display clock: resend whenever the prior's minute differs
@@ -255,6 +277,7 @@ namespace InhaExpress.Client.Presentation
                     {
                         latest = ParseCrowd(request.downloadHandler.text, map.geometryHash);
                         receivedAt = Time.unscaledTime;
+                        UpdateTargets();
                         SetVerticesDirty();
                     }
                     catch (ArgumentException) { timeError = "시각 변경 응답 오류"; }
@@ -297,8 +320,19 @@ namespace InhaExpress.Client.Presentation
         private void LateUpdate()
         {
             if (view == null) return;
-            if (latest != null && !IsFresh) { latest = null; SetVerticesDirty(); }
-            if (!enabledByOperator || !overview || latest == null) return;
+            if (latest != null && !IsFresh) { latest = null; UpdateTargets(); SetVerticesDirty(); }
+            float step = Time.unscaledDeltaTime / FadeSeconds;
+            bool animating = false;
+            float layerTarget = enabledByOperator ? 1 : 0;
+            if (layerAlpha != layerTarget) { layerAlpha = Mathf.MoveTowards(layerAlpha, layerTarget, step); animating = true; }
+            foreach (var fade in fades.Values)
+            {
+                float target = fade.shown ? 1 : 0;
+                if (fade.alpha != target) { fade.alpha = Mathf.MoveTowards(fade.alpha, target, step); animating = true; }
+            }
+            if (animating) SetVerticesDirty();
+            // The overlay is projected with the overview camera only; in follow views it is hidden at once.
+            if (!overview || layerAlpha <= 0) return;
             if (cameraPosition != view.transform.position || cameraRotation != view.transform.rotation ||
                 cameraSize != view.orthographicSize || cameraAspect != view.aspect)
             {
@@ -311,13 +345,17 @@ namespace InhaExpress.Client.Presentation
         protected override void OnPopulateMesh(VertexHelper mesh)
         {
             mesh.Clear();
-            if (!enabledByOperator || !overview || view == null || latest?.roads == null) return;
+            if (!overview || view == null || layerAlpha <= 0) return;
             var rect = rectTransform.rect;
-            foreach (var road in latest.roads)
+            foreach (var pair in fades)
             {
-                if (!roads.TryGetValue(road.road_id, out var points)) continue;
-                bool avoid = road.level == "AVOID";
+                var fade = pair.Value;
+                float alpha = fade.alpha * layerAlpha;
+                if (alpha <= 0 || !roads.TryGetValue(pair.Key, out var points)) continue;
+                bool avoid = fade.level == "AVOID";
                 var tint = avoid ? AvoidColor : CautionColor;
+                tint.a *= alpha;
+                var casing = new Color(1, 1, 1, .8f * alpha);
                 float dashPhase = 0;
                 for (int i = 1; i < points.Length; i++)
                 {
@@ -330,7 +368,7 @@ namespace InhaExpress.Client.Presentation
                     float length = delta.magnitude;
                     if (length < .01f) continue;
                     var normal = new Vector2(-delta.y, delta.x) / length;
-                    AddQuad(mesh, from, to, normal * (avoid ? 4.5f : 4f), new Color(1, 1, 1, .8f));
+                    AddQuad(mesh, from, to, normal * (avoid ? 4.5f : 4f), casing);
                     if (!avoid) { AddQuad(mesh, from, to, normal * 2.5f, tint); continue; }
                     // AVOID is dashed so the level is distinguishable without color (AGENTS §13).
                     const float dash = 9, gap = 4;
