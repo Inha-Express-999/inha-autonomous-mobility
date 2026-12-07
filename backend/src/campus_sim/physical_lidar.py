@@ -23,6 +23,7 @@ class LidarDecision:
     stop: bool
     reason: str
     speed_cap_mps: float = 0.
+    blocking_points: tuple[tuple[float, float], ...] = ()
 
 
 # Assumption: a return lower than this above the local ground cannot be a
@@ -118,7 +119,7 @@ def obstacle_hits(frame):
     return frame.hits
 
 
-def evaluate_lidar(vehicle_id, vehicle, ego, now):
+def evaluate_lidar(vehicle_id, vehicle, ego, now, *, track_blockers=False):
     frame = ego.lidar
     if frame is None or not frame.valid or frame.tick != ego.tick:
         vehicle.lidar_blocked = True
@@ -147,6 +148,7 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now):
     stopping = stopping_distance(speed, reaction_time, deceleration, margin)
     clearance = max(0., effective_range - max(body_front, body_rear))
     risk = False
+    blocking_points = []
     upcoming = []
     walked = 0.
     for a, b in zip(vehicle.route_unity, vehicle.route_unity[1:]):
@@ -200,12 +202,17 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now):
             in_forward_sweep = in_reverse_sweep = False
         if near_body or turn_risk or ((in_forward_sweep or in_reverse_sweep) and (distance <= stopping or ttc <= 2.)):
             risk = True
-            break
+            if not track_blockers:
+                break
+            if kind_margin > .2:
+                blocking_points.append(world)
+            continue
         if in_forward_sweep or in_reverse_sweep:
             clearance = min(clearance, max(0., distance))
         # Also check the upcoming curved route, using the original route corridor.
         # While turning, the onward route starts at the post-turn pose; its
         # first metres are covered by the swept turn check instead.
+        route_risk = False
         for a, b, walked, length in (() if vehicle.turn is not None else upcoming):
             error, ratio, _ = projection(world, a, b)
             ahead = walked + ratio*length - vehicle.progress_m
@@ -214,17 +221,22 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now):
                 # Keep the straight TTC's standstill keep-out (body radius + margin)
                 # so a stopped vehicle never creeps toward a return on its route.
                 if hypot(x, y) <= max(body_front, body_rear) + kind_margin or ahead - body_front <= route_horizon:
-                    risk = True
+                    route_risk = True
                     break
-        if risk:
-            break
+        if route_risk:
+            risk = True
+            if not track_blockers:
+                break
+            if kind_margin > .2:
+                blocking_points.append(world)
     if risk:
         vehicle.lidar_blocked = True
         vehicle.lidar_clear_frames = 0
         if now - vehicle.lidar_rrt_at_s >= 1. and speed < .1:
             vehicle.lidar_rrt_at_s = now
             vehicle.lidar_rrt_status = rrt_candidate(vehicle_id, vehicle, ego, hits)
-        return LidarDecision(True, "LiDAR TTC/stopping-distance risk; brake before RRT / " + vehicle.lidar_rrt_status)
+        return LidarDecision(True, "LiDAR TTC/stopping-distance risk; brake before RRT / " + vehicle.lidar_rrt_status,
+                             blocking_points=tuple(blocking_points))
     if vehicle.lidar_blocked:
         vehicle.lidar_clear_frames = vehicle.lidar_clear_frames + 1 if clearance > 1. else 0
         if vehicle.lidar_clear_frames < 5:

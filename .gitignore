@@ -129,6 +129,7 @@ __pycache__/
 /artifacts/validation/
 /artifacts/pc_*/
 /artifacts/vehicle-stop-diagnostic/
+/artifacts/junction_cycle_local/
 /artifacts/road_connections/*.png
 /artifacts/road_connections/*-meshes.json
 

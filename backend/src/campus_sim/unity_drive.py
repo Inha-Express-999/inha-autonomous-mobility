@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from campus_sim.fleet_cycle import FleetCycle, detected_cycle, matching_peer
 from campus_sim.map_coordinates import MapCoordinates, projection
 from campus_sim.crowd_routing import choose_route, plan_with_crowd
 from campus_sim.planning import AStarPlanner, DijkstraPlanner, NoPath, RoadGraph, CostSnapshot
@@ -276,6 +277,7 @@ class PhysicalVehicle:
     turn_hold_since: float | None = None
     trail: list = field(default_factory=list)  # Recent driven (x, z, heading), oldest first.
     standoff_since: float | None = None  # Stopped by LiDAR risk (driving or manoeuvring).
+    blocked_by: str | None = None
     yield_to: str | None = None  # Fleet vehicle this one gives way to.
     yield_until: float = 0.
     yield_backoffs: int = 0
@@ -381,6 +383,7 @@ class UnityDriveSession:
         self.clock = clock
         self.coordinates = MapCoordinates()
         self.vehicles: dict[str, PhysicalVehicle] = {}
+        self.fleet_cycle: FleetCycle | None = None
         path = session.root / "maps/inha_osm_runtime/lane_profiles.json"
         try:
             self.lanes = LaneProfiles(json.loads(path.read_text(encoding="utf-8")), geometry_hash) if path.exists() else None
@@ -690,7 +693,7 @@ class UnityDriveSession:
         now = self.clock()
         if vehicle.charge_return and self._return_to_charge(vehicle_id, vehicle, ego, response, now):
             return response
-        if not vehicle.route_unity or vehicle.status == "ARRIVED" or self.session.clock.paused:
+        if not vehicle.route_unity or (vehicle.status == "ARRIVED" and self.fleet_cycle is None) or self.session.clock.paused:
             vehicle.stationary_since = vehicle.creep_since = None
             vehicle.creep_boost_mps = 0.
             return response
@@ -703,7 +706,16 @@ class UnityDriveSession:
         vehicle.turn_hold_since = (vehicle.turn_hold_since or now) if lidar_risk and vehicle.turn is not None else None
         vehicle.standoff_since = (vehicle.standoff_since or now) if lidar_risk else None
         recover = None
-        arbitration = self._arbitrate(vehicle_id, vehicle, ego, response, now)
+        if self.fleet_cycle is None:
+            members = detected_cycle(self, vehicle_id, now)
+            if members and all(now - self.vehicles[key].standoff_since >= self.standoff_s for key in members):
+                self.fleet_cycle = FleetCycle.start(self, members)
+        else:
+            members = None
+        cycle_result = self.fleet_cycle.step(self, vehicle_id, ego, response, now) if self.fleet_cycle else None
+        if cycle_result == "hold":
+            return response
+        arbitration = None if cycle_result or members else self._arbitrate(vehicle_id, vehicle, ego, response, now)
         if arbitration in {"hold", "backing"}:
             return response
         turning = self._turning_at_goal(vehicle_id, vehicle, ego, now)
@@ -1162,6 +1174,7 @@ class UnityDriveSession:
             raise ValueError("Out-of-order observation")
         previous_ego = vehicle.ego
         vehicle.tick, vehicle.ego, vehicle.received_s = ego.tick, ego, self.clock()
+        vehicle.blocked_by = None
         response = dict(schema_version=ego.schema_version, run_id=self.session.run_id, tick=ego.tick,
                         target_speed_kmh=0., steering_angle_rad=0., emergency_stop=True,
                         valid_for_s=.3, status=vehicle.status, reason=vehicle.reason)
@@ -1193,9 +1206,13 @@ class UnityDriveSession:
         lidar_speed_cap = math.inf
         if ego.schema_version >= 5:
             from campus_sim.physical_lidar import evaluate_lidar
-            check = evaluate_lidar(vehicle_id, vehicle, ego, self.clock())
+            peers = [entry for entry in self._fleet_peers(vehicle_id, ego, self.standoff_radius_m)
+                     if entry[1].ego.schema_version >= 5 and abs(entry[1].ego.speed_mps) < .1
+                     and entry[1].status not in {"ARRIVED", "PARKED"}] if abs(ego.speed_mps) < .05 else []
+            check = evaluate_lidar(vehicle_id, vehicle, ego, self.clock(), track_blockers=len(peers) >= 2)
             lidar_speed_cap = check.speed_cap_mps
             if check.stop:
+                vehicle.blocked_by = matching_peer(check.blocking_points, peers)
                 return stopped(check.reason)
         if vehicle.turn is not None:
             turn_command = vehicle.turn.update(ego)
