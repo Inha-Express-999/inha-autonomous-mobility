@@ -26,7 +26,7 @@ PC에는 Python 3.11 이상 호환 런타임이 필요하다. 배포 PC에 Pytho
 - PC와 모바일 메뉴 빌드는 일반 Player로 생성한다. 시작 화면 우하단에는 빌드에 포함된 앱 버전이 표시된다.
 - 빌드는 기존 네 씬을 포함한다. PC와 모바일의 로컬 서버 접속에 HTTP를 허용하며, 모바일에는 인터넷 권한과 세로 방향을 지정한다. 빌드 후 Editor의 이전 설정을 복구한다.
 - Windows 미리보기는 `--server-url=http://<PC-IP>:8765 -screen-width 390 -screen-height 844 -screen-fullscreen 0`으로 초기 주소와 크기를 지정할 수 있다.
-- iOS 단말의 최종 앱 빌드/서명/로컬 네트워크 권한은 이 Windows 환경에서 검증하지 않았다.
+- macOS 관제 앱과 iPhone 실기기 설치 절차는 [Mac과 iPhone 수업 시연](APPLE_CLASSROOM_DEMO.md)을 따른다.
 
 2026-11-29(0.6.7.1): Android Build Support가 설치된 6000.3.21f1에서 위 메뉴로 Development APK(약 829 MB)를 생성했다. 실기기 설치·실행은 확인하지 않았다.
 

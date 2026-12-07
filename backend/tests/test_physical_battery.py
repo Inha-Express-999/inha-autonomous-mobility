@@ -1,4 +1,5 @@
 import pytest
+from campus_sim.web_demo import DemoControl
 from test_physical_dispatch import setup, request
 
 
@@ -38,6 +39,24 @@ def test_charging_requires_own_home_and_caps_at_capacity():
     v.ego=v.ego.model_copy(update={'x':v.ego.x+20})
     tick(s,p,wall)
     assert b.remaining_wh==1000 and 'V01' not in s.physical_dispatch.charging
+
+
+def test_operator_speed_changes_home_charging_without_changing_run_clock():
+    s, p, _, wall = setup()
+    park_home(s, p)
+    battery = s.service.batteries['V01']
+    battery.remaining_wh = 1000
+    policy = s.service.battery_policy
+    s.physical_dispatch._energy_step(0.)
+    run_speed = s.clock.speed
+    for speed in (20, 60, 1):
+        state = s.control(DemoControl(charge_speed=speed))
+        assert state['charge_speed'] == speed and state['speed'] == run_speed
+        remaining = (policy.capacity_wh - battery.remaining_wh) * 3600 / (policy.charging_power_w * speed)
+        assert next(v for v in state['vehicles'] if v['id'] == 'V01')['remaining_s'] == pytest.approx(remaining)
+        before = battery.remaining_wh
+        tick(s, p, wall)
+        assert battery.remaining_wh - before == pytest.approx(.1 * policy.charging_power_w * speed / 3600)
 
 
 def test_direct_physics_mission_also_consumes_web_distance_and_auxiliary_energy():

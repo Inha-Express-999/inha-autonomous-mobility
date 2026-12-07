@@ -127,6 +127,9 @@ namespace InhaExpress.Client.Presentation
         private bool changingDispatch;
         [Serializable] private sealed class DispatchControl { public string dispatch; }
         [Serializable] private sealed class PlannerControl { public string planner; }
+        [Serializable] private sealed class ChargeSpeedControl { public int charge_speed; }
+        private bool syncingChargeSpeed;
+        private float nextChargeSpeedSync;
         private ServerMapAnchor pickup, dropoff;
         private bool cargoRequest, submitting;
         private int requestAmount = 1;
@@ -617,7 +620,7 @@ namespace InhaExpress.Client.Presentation
             RefreshCrowdToggle();
         }
 
-        // COZY time of day only: sky, the header clock and the crowd prior that follows it.
+        // Display time and charging share the selector. The server run clock is independent.
         private Toggle[] CreateSpeedChoices(RectTransform groupRoot)
         {
             var group = groupRoot.gameObject.AddComponent<ToggleGroup>();
@@ -640,7 +643,7 @@ namespace InhaExpress.Client.Presentation
                     if (!on) return;
                     if (PhysicalLidarSource.ApplyClockScale == null || !PhysicalLidarSource.ApplyClockScale(speed))
                         ShowControlFeedback("COZY 시간을 찾지 못해 배속을 적용하지 못했습니다");
-                    else ShowControlFeedback($"시간 배속 {speed:0}x · 표시 시각만 빨라지고 운행 시계는 그대로입니다",
+                    else ShowControlFeedback($"표시 시각 및 충전 배속 {speed:0}x",
                         OperatorAlertLevel.Info);
                     RefreshEnvironmentControls();
                 });
@@ -1368,6 +1371,22 @@ namespace InhaExpress.Client.Presentation
             changingPlanner = false;
         }
 
+        private IEnumerator SyncChargeSpeed(int speed)
+        {
+            syncingChargeSpeed = true;
+            nextChargeSpeedSync = Time.unscaledTime + 1f;
+            using (var request = new UnityWebRequest(map.serverUrl.TrimEnd('/') + "/v1/demo/control", "POST"))
+            {
+                request.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(JsonUtility.ToJson(
+                    new ChargeSpeedControl { charge_speed = speed })));
+                request.downloadHandler = new DownloadHandlerBuffer();
+                request.timeout = 5;
+                request.SetRequestHeader("Content-Type", "application/json");
+                yield return request.SendWebRequest();
+            }
+            syncingChargeSpeed = false;
+        }
+
         private void ChangeRequestAmount(int delta)
         {
             if (submitting || pendingRequestJson != null) return;
@@ -2024,6 +2043,12 @@ namespace InhaExpress.Client.Presentation
                 policyHint.text = !online ? "서버 연결 후 변경할 수 있습니다" :
                     changingDispatch || changingPlanner ? "변경 적용 중…" : "";
             var state = map.LatestState;
+            if (!mobile && online && !syncingChargeSpeed && Time.unscaledTime >= nextChargeSpeedSync &&
+                state != null && state.charge_speed > 0 && PhysicalLidarSource.ReadClockScale != null)
+            {
+                int chargeSpeed = (int)PhysicalLidarSource.ReadClockScale();
+                if (state.charge_speed != chargeSpeed) StartCoroutine(SyncChargeSpeed(chargeSpeed));
+            }
             if (recoveryStatus != null)
             {
                 var recovery = state?.recovery;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Xml.Linq;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -31,12 +32,134 @@ public static class MobileClientBuild
     [MenuItem("InhaExpress/Build/PC LAN Demo")]
     public static void BuildPcDemo() => Build("artifacts/pc_lan_demo/InhaMobil.exe", BuildTarget.StandaloneWindows64, false);
 
+    [MenuItem("InhaExpress/Build/PC macOS LAN Demo")]
+    public static void BuildMacDemo()
+    {
+        RequireAppleTarget(BuildTarget.StandaloneOSX);
+        const string path = ".utmp/apple-demo/InhaMobil.app";
+        Build(path, BuildTarget.StandaloneOSX, mobile: false);
+        string version = File.ReadAllText("VERSION").Trim();
+        WriteAppleBuildRecord(path + ".build-info.txt", version, version,
+            PlayerSettings.macOS.buildNumber);
+    }
+
+    [MenuItem("InhaExpress/Build/Mobile iOS Xcode Project")]
+    public static void BuildIosDemo()
+    {
+        RequireAppleTarget(BuildTarget.iOS);
+        if (PlayerSettings.iOS.sdkVersion != iOSSdkVersion.DeviceSDK)
+            throw new BuildFailedException("Select Device SDK in iOS Player Settings for an iPhone build.");
+
+        const string path = ".utmp/apple-demo/iOS";
+        const string buildNumber = "1";
+        string version = File.ReadAllText("VERSION").Trim();
+        string platformVersion = string.Join(".", version.Split('.').Take(3));
+        var namedTarget = NamedBuildTarget.iOS;
+        string previousIdentifier = PlayerSettings.GetApplicationIdentifier(namedTarget);
+        string previousBuildNumber = PlayerSettings.iOS.buildNumber;
+        string previousTeam = PlayerSettings.iOS.appleDeveloperTeamID;
+        bool previousSigning = PlayerSettings.iOS.appleEnableAutomaticSigning;
+        try
+        {
+            PlayerSettings.SetApplicationIdentifier(namedTarget, "kr.ac.inha.inhamobil.demo");
+            PlayerSettings.iOS.buildNumber = buildNumber;
+            PlayerSettings.iOS.appleDeveloperTeamID = "";
+            PlayerSettings.iOS.appleEnableAutomaticSigning = false;
+            Build(path, BuildTarget.iOS);
+            ConfigureIosPlist(Path.Combine(path, "Info.plist"), version, platformVersion);
+            WriteAppleBuildRecord(Path.Combine(path, "build-info.txt"), version, platformVersion, buildNumber);
+            Debug.Log($"iOS LAN demo: project={version}, CFBundleShortVersionString={platformVersion}, " +
+                $"CFBundleVersion={buildNumber}, Unity={Application.unityVersion}. Sign Unity-iPhone in Xcode.");
+        }
+        finally
+        {
+            PlayerSettings.SetApplicationIdentifier(namedTarget, previousIdentifier);
+            PlayerSettings.iOS.buildNumber = previousBuildNumber;
+            PlayerSettings.iOS.appleDeveloperTeamID = previousTeam;
+            PlayerSettings.iOS.appleEnableAutomaticSigning = previousSigning;
+        }
+    }
+
+    private static void RequireAppleTarget(BuildTarget target)
+    {
+        if (Application.platform != RuntimePlatform.OSXEditor ||
+            !BuildPipeline.IsBuildTargetSupported(BuildPipeline.GetBuildTargetGroup(target), target))
+            throw new BuildFailedException("Use the Mac Unity Editor with the corresponding build support installed.");
+        if (EditorUserBuildSettings.activeBuildTarget != target)
+            throw new BuildFailedException($"Activate {target} in File > Build Profiles, then run the demo build menu again.");
+    }
+
+    private static void ConfigureIosPlist(string path, string version, string platformVersion)
+    {
+        var document = XDocument.Load(path);
+        var root = document.Root?.Element("dict") ?? throw new BuildFailedException("Missing iOS Info.plist dictionary.");
+        SetPlistEntry(root, "CFBundleShortVersionString", new XElement("string", platformVersion));
+        SetPlistEntry(root, "InhaProjectVersion", new XElement("string", version));
+        SetPlistEntry(root, "NSLocalNetworkUsageDescription", new XElement("string",
+            "같은 Wi-Fi에 연결된 Inha Mobil 관제 서버에 차량을 호출하고 운송 상태를 확인합니다."));
+
+        var transport = GetPlistDictionary(root, "NSAppTransportSecurity");
+        SetPlistEntry(transport, "NSAllowsLocalNetworking", new XElement("true"));
+        var domains = GetPlistDictionary(transport, "NSExceptionDomains");
+        foreach (string subnet in new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16" })
+        {
+            var domain = GetPlistDictionary(domains, subnet);
+            SetPlistEntry(domain, "NSExceptionAllowsInsecureHTTPLoads", new XElement("true"));
+        }
+        document.Save(path);
+    }
+
+    private static XElement GetPlistDictionary(XElement dictionary, string name)
+    {
+        var value = FindPlistKey(dictionary, name)?.ElementsAfterSelf().FirstOrDefault();
+        if (value?.Name == "dict") return value;
+        var child = new XElement("dict");
+        SetPlistEntry(dictionary, name, child);
+        return child;
+    }
+
+    private static XElement FindPlistKey(XElement dictionary, string name) =>
+        dictionary.Elements("key").FirstOrDefault(entry => entry.Value == name);
+
+    private static void SetPlistEntry(XElement dictionary, string name, XElement value)
+    {
+        var key = FindPlistKey(dictionary, name);
+        if (key == null)
+            dictionary.Add(new XElement("key", name), value);
+        else
+            key.ElementsAfterSelf().First().ReplaceWith(value);
+    }
+
+    private static void WriteAppleBuildRecord(string path, string version, string platformVersion, string buildNumber)
+    {
+        string commit = "unavailable";
+        try
+        {
+            var info = new System.Diagnostics.ProcessStartInfo("git", "rev-parse HEAD")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+            };
+            using (var process = System.Diagnostics.Process.Start(info))
+            {
+                if (process != null && process.WaitForExit(5000) && process.ExitCode == 0)
+                    commit = process.StandardOutput.ReadToEnd().Trim();
+            }
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            Debug.LogWarning("Git commit unavailable for Apple demo build: " + error.Message);
+        }
+        File.WriteAllLines(path, new[] { $"project_version={version}", $"platform_version={platformVersion}",
+            $"build_number={buildNumber}", $"unity_editor={Application.unityVersion}", $"source_head={commit}" });
+    }
+
     internal static BuildReport Build(string path, BuildTarget target, bool mobile = true, string[] sceneOverride = null,
         bool captureVerification = false)
     {
         if (EditorApplication.isPlayingOrWillChangePlaymode) throw new InvalidOperationException("Stop Play before building.");
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         var previousHttp = PlayerSettings.insecureHttpOption;
+        string previousVersion = PlayerSettings.bundleVersion;
         bool previousInternet = PlayerSettings.Android.forceInternetPermission;
         var previousOrientation = PlayerSettings.defaultInterfaceOrientation;
         int previousWidth = PlayerSettings.defaultScreenWidth, previousHeight = PlayerSettings.defaultScreenHeight;
@@ -77,6 +200,7 @@ public static class MobileClientBuild
         finally
         {
             PlayerSettings.insecureHttpOption = previousHttp;
+            PlayerSettings.bundleVersion = previousVersion;
             PlayerSettings.Android.forceInternetPermission = previousInternet;
             PlayerSettings.defaultInterfaceOrientation = previousOrientation;
             PlayerSettings.defaultScreenWidth = previousWidth; PlayerSettings.defaultScreenHeight = previousHeight;

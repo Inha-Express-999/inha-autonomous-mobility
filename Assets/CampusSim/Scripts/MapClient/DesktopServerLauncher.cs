@@ -109,7 +109,7 @@ namespace InhaExpress.Client.MapClient
                 yield break;
             }
             if (OwnedServerRunning) { Status = "Owned server is still running; refusing a duplicate process."; yield break; }
-#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN
+#if UNITY_EDITOR_WIN || UNITY_STANDALONE_WIN || UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
             IsLaunchingLocalServer = true;
             try
             {
@@ -155,7 +155,7 @@ namespace InhaExpress.Client.MapClient
             }
             if (!Ready) Status = "Server startup timed out. Check local Python/server configuration.";
 #else
-            Status = "Automatic local server launch is supported on Windows PC only.";
+            Status = "Automatic local server launch is supported on Windows and macOS.";
 #endif
         }
 
@@ -216,19 +216,43 @@ namespace InhaExpress.Client.MapClient
         {
             string root = string.IsNullOrWhiteSpace(configured) ? Environment.GetEnvironmentVariable("CAMPUS_SIM_SERVER_ROOT") : configured;
             if (string.IsNullOrWhiteSpace(root))
-                root = Application.isEditor ? Directory.GetParent(Application.dataPath).FullName :
-                    Path.Combine(Directory.GetParent(Application.dataPath).FullName, "CampusServer");
+            {
+                var parent = Directory.GetParent(Application.dataPath);
+                if (Application.isEditor) root = parent.FullName;
+                else if (Application.platform == RuntimePlatform.OSXPlayer)
+                {
+                    // The classroom build stays in the checkout with its matching Python server and map.
+                    for (var directory = parent; directory != null; directory = directory.Parent)
+                    {
+                        if (!HasServerFiles(directory.FullName)) continue;
+                        root = directory.FullName;
+                        break;
+                    }
+                    if (root == null)
+                        throw new DirectoryNotFoundException("Keep the macOS demo app in the checkout or set CAMPUS_SIM_SERVER_ROOT.");
+                }
+                else root = Path.Combine(parent.FullName, "CampusServer");
+            }
             root = Path.GetFullPath(root);
-            if (!File.Exists(Path.Combine(root, "backend", "src", "campus_sim", "desktop_server.py")) ||
-                !File.Exists(Path.Combine(root, "maps", "inha_osm_runtime", "manifest.json")))
+            if (!HasServerFiles(root))
                 throw new DirectoryNotFoundException("Set CAMPUS_SIM_SERVER_ROOT to the repository/server bundle root: " + root);
             return root;
         }
+
+        private static bool HasServerFiles(string root) =>
+            File.Exists(Path.Combine(root, "backend", "src", "campus_sim", "desktop_server.py")) &&
+            File.Exists(Path.Combine(root, "maps", "inha_osm_runtime", "manifest.json"));
 
         public static string ResolvePython(string root, string configured)
         {
             string executable = string.IsNullOrWhiteSpace(configured) ? Environment.GetEnvironmentVariable("CAMPUS_SIM_PYTHON") : configured;
             if (!string.IsNullOrWhiteSpace(executable)) return executable;
+            if (Application.platform == RuntimePlatform.OSXEditor || Application.platform == RuntimePlatform.OSXPlayer)
+            {
+                string python = Path.Combine(root, ".venv", "bin", "python");
+                if (File.Exists(python)) return python;
+                throw new FileNotFoundException("Create .venv with Python 3.11 or later in the checkout, or set CAMPUS_SIM_PYTHON.", python);
+            }
             foreach (string path in new[] { ".venv/Scripts/python.exe", "backend/.venv/Scripts/python.exe" })
             {
                 string candidate = Path.Combine(root, path);

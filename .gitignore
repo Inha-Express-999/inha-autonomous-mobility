@@ -132,5 +132,11 @@ __pycache__/
 /artifacts/road_connections/*.png
 /artifacts/road_connections/*-meshes.json
 
+# Presentation exports, UI captures and temporary capture scripts
+/artifacts/presentations/
+/artifacts/ui_review/
+/Assets/CampusSim/Editor/Week14PovTemporary.cs
+/Assets/CampusSim/Editor/Week14PovTemporary.cs.meta
+
 # Project-local Python environment
 .venv/

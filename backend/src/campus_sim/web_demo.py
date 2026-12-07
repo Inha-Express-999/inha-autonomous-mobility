@@ -33,6 +33,7 @@ from campus_sim.physical_dispatch import PhysicalDispatcher
 class DemoControl(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
     speed: float | None = Field(default=None, ge=1, le=300)
+    charge_speed: Literal[1, 20, 60] | None = None
     paused: bool | None = None
     planner: Literal["astar", "dijkstra"] | None = None
     dispatch: Literal["fifo", "greedy", "hungarian"] | None = None
@@ -405,7 +406,8 @@ class DemoSession:
                             execution_source="observed_unity_transport",transport_reason=job.reason)
                     elif vehicle.id in self.physical_dispatch.charging:
                         vehicles[-1].update(phase="CHARGING",remaining_s=max(0.,
-                            (service.battery_policy.capacity_wh-battery.remaining_wh)*3600/service.battery_policy.charging_power_w))
+                            (service.battery_policy.capacity_wh-battery.remaining_wh)*3600/
+                            (service.battery_policy.charging_power_w*self.physical_dispatch.charge_speed)))
             for entry in vehicles:
                 x, z = self.presentation_coordinates.to_unity(*entry["position"])
                 entry["position_unity"] = {"x": x, "y": 0.0, "z": z}
@@ -416,6 +418,7 @@ class DemoSession:
                 "geometry_hash": self.physical.geometry_hash,
                 "time_s": now,
                 "speed": self.clock.speed,
+                "charge_speed": self.physical_dispatch.charge_speed,
                 "paused": self.clock.paused,
                 "planner": service.route_algorithm,
                 "crowd_routing": self.crowd_routing,
@@ -517,6 +520,8 @@ class DemoSession:
                 self.clock.speed = 1. if self.physical.vehicles else command.speed
             if command.paused is not None:
                 self.clock.paused = command.paused
+            if command.charge_speed is not None:
+                self.physical_dispatch.set_charge_speed(command.charge_speed)
             return self.state()
 
     def compare_planning(self, command: DemoPlan):

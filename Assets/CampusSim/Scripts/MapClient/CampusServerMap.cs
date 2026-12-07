@@ -38,7 +38,7 @@ namespace InhaExpress.Client.MapClient
             public string run_id, map_version;
             public double time_s;
             public bool paused, simulation_only;
-            public int completed;
+            public int completed, charge_speed;
             public string planner, dispatch;
             public TransportRequest[] queue, requests;
             public Vehicle[] vehicles;

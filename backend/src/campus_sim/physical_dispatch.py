@@ -42,7 +42,20 @@ class PhysicalDispatcher:
         self.energy_observations = {}
         self.charging = {}
         self.charges = []
+        self.charge_speed = 1
         self.diagnostics = {}
+
+    def set_charge_speed(self, speed: int):
+        if self.charge_speed == speed:
+            return
+        self.charge_speed = speed
+        service = self.session.service
+        policy = service.battery_policy
+        if policy is not None and self.charging:
+            now = self.session.clock.read()
+            for identifier, charge in self.charging.items():
+                remaining_wh = policy.capacity_wh - service.batteries[identifier].remaining_wh
+                charge.ends_at_s = now + remaining_wh * 3600 / (policy.charging_power_w * speed)
 
     def _stop_charge(self, vehicle_id, *, interrupted=False):
         charge=self.charging.pop(vehicle_id,None)
@@ -87,12 +100,14 @@ class PhysicalDispatcher:
             if s.clock.paused:continue
             if battery.remaining_wh>=policy.capacity_wh:
                 self._stop_charge(identifier);continue
+            charge_power_w = policy.charging_power_w * self.charge_speed
             if identifier not in self.charging:
                 if not policy.charge_when_idle and battery.remaining_wh>policy.capacity_wh*policy.charge_trigger_fraction:continue
                 started=s.clock.read()
-                charge=ChargeSession(identifier,started,started+(policy.capacity_wh-battery.remaining_wh)*3600/policy.charging_power_w,battery.remaining_wh)
+                duration = (policy.capacity_wh - battery.remaining_wh) * 3600 / charge_power_w
+                charge=ChargeSession(identifier,started,started+duration,battery.remaining_wh)
                 self.charging[identifier]=charge;self.charges.append(charge)
-            gain=min(policy.capacity_wh-battery.remaining_wh,dt*policy.charging_power_w/3600)
+            gain=min(policy.capacity_wh-battery.remaining_wh,dt*charge_power_w/3600)
             battery.remaining_wh+=gain;battery.charged_wh+=gain
             if battery.remaining_wh>=policy.capacity_wh:self._stop_charge(identifier)
 
