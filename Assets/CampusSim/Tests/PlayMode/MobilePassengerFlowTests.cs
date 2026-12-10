@@ -185,6 +185,98 @@ namespace InhaExpress.Client.Tests
             }
         }
 
+        [UnityTest]
+        public IEnumerator MobileConfirmDialogRequiresConfirmationForCancelAndEarlyDropoff()
+        {
+            var root = new GameObject("Mobile confirm dialog test"); root.SetActive(false);
+            var asset = new TextAsset(File.ReadAllText(Path.Combine(Application.dataPath, "CampusSim/Data/server_map.json")));
+            var document = ServerMapDocument.Parse(asset.text);
+            string savedPending = PlayerPrefs.GetString("InhaMobil.Passenger.Pending", "");
+            PlayerPrefs.DeleteKey("InhaMobil.Passenger.Pending");
+            using (var server = new PassengerServer(asset.text, document.map_version))
+            try
+            {
+                server.Order = new OrderData { owner_id = "mobile-test", pickup_landmark_id = "main_gate", dropoff_landmark_id = "dorm_3" };
+                server.DispatchedStatus = "PICKUP_SERVICE";
+                server.VehiclesJson = "{\"id\":\"V01\",\"phase\":\"PICKUP_SERVICE\",\"position_unity\":{\"x\":0,\"y\":0,\"z\":0}}";
+                var map = root.AddComponent<CampusServerMap>();
+                map.authoredMap = asset; map.geometryHash = document.geometry_hash; map.mapVersion = document.map_version;
+                map.serverUrl = server.Url; map.pollSeconds = .5f; map.showStatus = false;
+                var hud = root.AddComponent<WebClientHud>();
+                Field("mobile").SetValue(hud, true); Field("passengerId").SetValue(hud, "mobile-test"); Field("map").SetValue(hud, map);
+                var canvas = new GameObject("Mobile Canvas", typeof(RectTransform), typeof(Canvas)); canvas.transform.SetParent(root.transform);
+                var rect = (RectTransform)canvas.transform;
+                Call(hud, "BuildMobile", rect);
+                Field("connection").SetValue(hud, FixtureUiFactory.Text(rect, "Connection", "", 12, Color.black));
+                Field("session").SetValue(hud, FixtureUiFactory.Text(rect, "Session", "", 12, Color.black));
+                root.SetActive(true);
+
+                var submit = (Button)Field("requestSubmit").GetValue(hud);
+                var dialog = (RectTransform)Field("mobileConfirmOverlay").GetValue(hud);
+                double until = Time.realtimeSinceStartupAsDouble + 10;
+                while (submit.GetComponentInChildren<Text>().text != "호출 취소" && Time.realtimeSinceStartupAsDouble < until)
+                    yield return null;
+                Assert.That(submit.GetComponentInChildren<Text>().text, Is.EqualTo("호출 취소"));
+                Assert.That(dialog.gameObject.activeSelf, Is.False);
+
+                // Tapping cancel opens confirmation dialog first; dismissing ('아니오') does not send POST /cancel.
+                submit.onClick.Invoke();
+                Assert.That(dialog.gameObject.activeSelf, Is.True);
+                Assert.That(server.CancelCount, Is.EqualTo(0));
+                var dismiss = dialog.Find("Dialog Card/Confirm Actions/Dismiss Confirm/Button").GetComponent<Button>();
+                var accept = dialog.Find("Dialog Card/Confirm Actions/Accept Confirm/Button").GetComponent<Button>();
+                Assert.That(dismiss.GetComponentInChildren<Text>().text, Is.EqualTo("아니오"));
+                Assert.That(accept.GetComponentInChildren<Text>().text, Is.EqualTo("예"));
+                dismiss.onClick.Invoke();
+                Assert.That(dialog.gameObject.activeSelf, Is.False);
+                Assert.That(server.CancelCount, Is.EqualTo(0));
+
+                // Transition to IN_TRANSIT -> announces boarding complete, button becomes '중도 하차'.
+                server.DispatchedStatus = "IN_TRANSIT";
+                server.VehiclesJson = "{\"id\":\"V01\",\"phase\":\"TO_DROPOFF\",\"position_unity\":{\"x\":20,\"y\":0,\"z\":20}}";
+                until = Time.realtimeSinceStartupAsDouble + 5;
+                while (submit.GetComponentInChildren<Text>().text != "중도 하차" && Time.realtimeSinceStartupAsDouble < until)
+                    yield return null;
+                Assert.That(submit.GetComponentInChildren<Text>().text, Is.EqualTo("중도 하차"));
+                Assert.That(Array.Exists(root.GetComponentsInChildren<Text>(true), t => t.text.Contains("승차가 완료되어")), Is.True);
+
+                submit.onClick.Invoke();
+                Assert.That(dialog.gameObject.activeSelf, Is.True);
+                var body = (Text)Field("mobileConfirmBody").GetValue(hud);
+                until = Time.realtimeSinceStartupAsDouble + 5;
+                while (!body.text.Contains("비룡플라자") && Time.realtimeSinceStartupAsDouble < until)
+                    yield return null;
+                Assert.That(body.text, Does.Contain("비룡플라자"));
+                Assert.That(accept.GetComponentInChildren<Text>().text, Is.EqualTo("예"));
+                accept.onClick.Invoke();
+                until = Time.realtimeSinceStartupAsDouble + 5;
+                while (server.EarlyDropoffCount == 0 && Time.realtimeSinceStartupAsDouble < until)
+                    yield return null;
+                Assert.That(server.EarlyDropoffCount, Is.EqualTo(1));
+                until = Time.realtimeSinceStartupAsDouble + 5;
+                while (submit.GetComponentInChildren<Text>().text != "중도 하차 이동 중" && Time.realtimeSinceStartupAsDouble < until)
+                    yield return null;
+                Assert.That(submit.GetComponentInChildren<Text>().text, Is.EqualTo("중도 하차 이동 중"));
+                Assert.That(submit.interactable, Is.False);
+                Assert.That(Array.Exists(root.GetComponentsInChildren<Text>(true),
+                    t => t.text == "가장 가까운 비룡플라자 정류장에서 하차합니다"), Is.True);
+
+                // Arrival for alighting (DROPOFF_SERVICE) and completion (COMPLETED) emit passenger system messages.
+                server.DispatchedStatus = "DROPOFF_SERVICE";
+                until = Time.realtimeSinceStartupAsDouble + 5;
+                while (!Array.Exists(root.GetComponentsInChildren<Text>(true),
+                    t => t.text.Contains("비룡플라자 정류장에 도착했습니다. 안전하게 하차해 주세요")) && Time.realtimeSinceStartupAsDouble < until)
+                    yield return null;
+                Assert.That(Array.Exists(root.GetComponentsInChildren<Text>(true),
+                    t => t.text.Contains("비룡플라자 정류장에 도착했습니다. 안전하게 하차해 주세요")), Is.True);
+            }
+            finally
+            {
+                PlayerPrefs.SetString("InhaMobil.Passenger.Pending", savedPending); PlayerPrefs.Save();
+                UnityEngine.Object.DestroyImmediate(root); UnityEngine.Object.DestroyImmediate(asset);
+            }
+        }
+
         [Serializable] private sealed class OrderData { public string command_id, owner_id, pickup_landmark_id, dropoff_landmark_id; }
         private sealed class PassengerServer : IDisposable
         {
@@ -194,6 +286,7 @@ namespace InhaExpress.Client.Tests
             private volatile bool stopped;
             public volatile int PostCount;
             public volatile int CancelCount;
+            public volatile int EarlyDropoffCount;
             public OrderData Order;
             public string Url { get; }
             public PassengerServer(string map, string version)
@@ -212,8 +305,12 @@ namespace InhaExpress.Client.Tests
                 {
                     if (Order == null) return "";
                     string dispatched = DispatchedStatus;
+                    string dropoff = EarlyDropoffCount > 0 ? "biryong_plaza" : (Order.dropoff_landmark_id ?? "hitech");
                     return "{\"id\":\"mobile-request\",\"owner_id\":\"mobile-test\",\"status\":\"" +
                         (CancelCount > 0 ? "CANCELLED" : dispatched ?? "QUEUED") + "\"" +
+                        ",\"pickup_landmark_id\":\"" + (Order.pickup_landmark_id ?? "main_gate") + "\"" +
+                        ",\"dropoff_landmark_id\":\"" + dropoff + "\"" +
+                        (EarlyDropoffCount > 0 ? ",\"early_dropoff\":true" : "") +
                         (dispatched != null ? ",\"vehicle_id\":\"V01\"" : "") + "}";
                 }
             }
@@ -237,9 +334,12 @@ namespace InhaExpress.Client.Tests
                             var body = new char[length]; int read = 0;
                             while (read < length) { int count = reader.Read(body, read, length - read); if (count == 0) break; read += count; }
                             if (line.Contains("/cancel ")) Interlocked.Increment(ref CancelCount);
+                            else if (line.Contains("/early-dropoff ")) Interlocked.Increment(ref EarlyDropoffCount);
                             else { Order = JsonUtility.FromJson<OrderData>(new string(body)); Interlocked.Increment(ref PostCount); }
                             response = "{\"accepted\":true,\"request\":" + Request + "}";
                         }
+                        else if (line.Contains("/early-dropoff"))
+                            response = "{\"request_id\":\"mobile-request\",\"landmark_id\":\"biryong_plaza\",\"landmark_name\":\"비룡플라자\",\"stop_id\":\"biryong_plaza_road_candidate\",\"distance_m\":120,\"eta_s\":24,\"unchanged\":false}";
                         else if (line.Contains("/unity-map ")) response = map;
                         else response = "{\"run_id\":\"mobile-fixture\",\"map_version\":\"" + version + "\",\"simulation_only\":true,\"vehicles\":[" + VehiclesJson + "],\"queue\":[],\"requests\":[" + Request + "]}";
                         byte[] bytes = Encoding.UTF8.GetBytes(response);

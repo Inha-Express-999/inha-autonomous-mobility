@@ -31,6 +31,9 @@ namespace InhaExpress.Client.MapClient
         private ServerMapDocument localMap;
         private string lastLoggedRun;
         public SharedState LatestState { get; private set; }
+        /// <summary>Estimated local time (Time.unscaledTime) at which the server built LatestState:
+        /// the midpoint of its request, so network jitter does not shift vehicle sample times.</summary>
+        public float LatestStateBuiltAt { get; private set; }
         public ServerMapDocument Document => localMap;
 
         [Serializable] public sealed class SharedState
@@ -43,6 +46,15 @@ namespace InhaExpress.Client.MapClient
             public TransportRequest[] queue, requests;
             public Vehicle[] vehicles;
             public RecoveryState recovery;
+            public EnvironmentState environment;
+        }
+        /// <summary>Server-owned shared time of day, its speed and weather (PC and mobile COZY follow it).</summary>
+        [Serializable] public sealed class EnvironmentState
+        {
+            public string time_of_day, weather, road_condition;
+            public float time_of_day_s, scale;
+            public int revision;
+            public bool time_override;
         }
         [Serializable] public sealed class RecoveryState
         {
@@ -59,10 +71,19 @@ namespace InhaExpress.Client.MapClient
             public bool observation_fresh;
             public Vector3[] route_unity;
             public Vector3 position_unity;
+            // Seconds the reported pose was old when the snapshot was built; Unity yaw when known.
+            public float pose_age_s, heading_unity_deg;
+            public bool heading_known;
         }
         [Serializable] public sealed class TransportRequest
         {
             public string id, owner_id, status, vehicle_id, pickup_landmark_id, dropoff_landmark_id, reason;
+            public string service_type;
+            public int party_size;
+            public bool early_dropoff;
+            // Server-computed arrival estimate for the current leg; -1 / empty basis when unknown.
+            public float live_eta_s = -1;
+            public string live_eta_basis;
         }
 
         private void OnEnable()
@@ -78,7 +99,7 @@ namespace InhaExpress.Client.MapClient
                     foreach (string argument in Environment.GetCommandLineArgs())
                         if (argument.StartsWith("--server-url=", StringComparison.Ordinal)) serverUrl = argument.Substring(13);
                     if (string.IsNullOrEmpty(serverUrl))
-                    { LastError = "PC의 서버 주소를 입력하고 연결하세요."; ConnectionStatus = "Server address required"; return; }
+                    { LastError = "PC 서버를 찾는 중입니다."; ConnectionStatus = "Server address required"; return; }
                     serverUrl = ClientServerSettings.NormalizeUrl(serverUrl);
                 }
                 if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var url) ||
@@ -147,7 +168,9 @@ namespace InhaExpress.Client.MapClient
                 var endpoint = verified ? "/v1/demo/state" : "/v1/demo/unity-map";
                 activeRequest = UnityWebRequest.Get(serverUrl.TrimEnd('/') + endpoint);
                 activeRequest.timeout = 5;
+                float sentAt = Time.unscaledTime;
                 yield return activeRequest.SendWebRequest();
+                float receivedAt = Time.unscaledTime;
                 try
                 {
                     if (activeRequest.result != UnityWebRequest.Result.Success)
@@ -166,6 +189,7 @@ namespace InhaExpress.Client.MapClient
                             string.IsNullOrEmpty(state.run_id) || state.vehicles == null ||
                             double.IsNaN(state.time_s) || double.IsInfinity(state.time_s) || state.time_s < 0)
                             throw new ArgumentException("Invalid shared demo state.");
+                        LatestStateBuiltAt = (sentAt + receivedAt) * .5f;
                         LatestState = state;
                         IsFetchingInitialState = false;
                         RunId = state.run_id;

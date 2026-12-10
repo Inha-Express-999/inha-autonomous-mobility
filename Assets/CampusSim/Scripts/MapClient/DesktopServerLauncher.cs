@@ -32,6 +32,42 @@ namespace InhaExpress.Client.MapClient
         public bool OwnedServerRunning => ownedProcess != null && !ownedProcess.HasExited;
         public string ControlStatus { get; private set; } = "";
 
+        // An app restart keeps the server it launched: the next Bootstrap adopts it instead of starting another.
+        private static Process retainedProcess;
+        private static ProcessStartInfo retainedLaunchInfo;
+        private static string retainedLaunchUrl;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        private static void ResetStatics()
+        {
+            retainedProcess = null;
+            retainedLaunchInfo = null;
+            retainedLaunchUrl = null;
+        }
+
+        private void Awake()
+        {
+            if (retainedLaunchInfo == null) return;
+            if (retainedProcess != null && !retainedProcess.HasExited) ownedProcess = retainedProcess;
+            else retainedProcess?.Dispose();
+            launchInfo = retainedLaunchInfo;
+            launchUrl = retainedLaunchUrl;
+            serverUrl = launchUrl ?? serverUrl;
+            retainedProcess = null;
+            retainedLaunchInfo = null;
+            retainedLaunchUrl = null;
+        }
+
+        /// <summary>Hands the owned server to the next Bootstrap so OnDestroy does not shut it down.</summary>
+        public void RetainServerForRestart()
+        {
+            if (request != null) { request.Abort(); request.Dispose(); request = null; }
+            retainedProcess = ownedProcess;
+            retainedLaunchInfo = launchInfo;
+            retainedLaunchUrl = launchUrl;
+            ownedProcess = null;
+        }
+
         public IEnumerator ToggleServerConnection()
         {
             if (starting || !CanControlServer) yield break;

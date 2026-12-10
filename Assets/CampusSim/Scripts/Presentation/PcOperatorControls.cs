@@ -36,7 +36,9 @@ namespace InhaExpress.Client.Presentation
         private bool panGesture, rotateGesture;
         private Vector3 trackedPoint, trackVelocity;
         private float trackedViewSize, trackZoomVelocity;
-        private const float TrackSmoothTime = .6f;
+        private bool trackContinuous;
+        private Vector3 trackOffset;
+        private const float TrackSmoothTime = .6f, ContinuousCatchUpRate = 4f, TrackJumpMeters = 25f;
         /// <summary>True while the map view eases toward a reported world point.</summary>
         public bool IsTrackingPoint { get; private set; }
         private float originalNearClip, originalFarClip, originalFov;
@@ -221,7 +223,10 @@ namespace InhaExpress.Client.Presentation
         /// reports new positions. Presentation only: no vehicle Transform is read or written.
         /// </summary>
         /// <param name="viewHalfHeight">Orthographic half-height in meters while focused.</param>
-        public void TrackMapPoint(Vector3 point, float viewHalfHeight)
+        /// <param name="continuous">The caller reports an already smooth point every frame (for
+        /// example an interpolated vehicle model): the view stays on the moving point, and only the
+        /// initial offset decays, so a moving point is caught up without lagging behind it.</param>
+        public void TrackMapPoint(Vector3 point, float viewHalfHeight, bool continuous = false)
         {
             if (!initialized || output == null || !float.IsFinite(point.x) || !float.IsFinite(point.y) ||
                 !float.IsFinite(point.z) || !float.IsFinite(viewHalfHeight) || viewHalfHeight <= 0) return;
@@ -229,11 +234,23 @@ namespace InhaExpress.Client.Presentation
             trackedPoint = ClampToMap(point);
             trackedViewSize = viewHalfHeight;
             IsTrackingPoint = true;
+            if (!continuous) { trackContinuous = false; return; }
+            if (!trackContinuous || (trackedPoint + trackOffset - mapCenter).magnitude > TrackJumpMeters)
+            {
+                // Start (or restart after a jump) from where the view is now.
+                trackOffset = mapCenter - trackedPoint;
+                trackVelocity = Vector3.zero;
+                trackContinuous = true;
+            }
+            // Applied now as well: this call may come after this component's LateUpdate.
+            mapCenter = trackedPoint + trackOffset;
+            ApplyMapPose();
         }
 
         public void StopTrackingPoint()
         {
             IsTrackingPoint = false;
+            trackContinuous = false;
             trackVelocity = Vector3.zero;
             trackZoomVelocity = 0;
         }
@@ -443,9 +460,16 @@ namespace InhaExpress.Client.Presentation
             {
                 // Positions arrive at the server poll rate; ease between them and settle when they stop.
                 float dt = Time.unscaledDeltaTime;
-                mapCenter = Vector3.SmoothDamp(mapCenter, trackedPoint, ref trackVelocity,
+                if (trackContinuous)
+                {
+                    trackOffset *= Mathf.Exp(-ContinuousCatchUpRate * dt);
+                    mapCenter = trackedPoint + trackOffset;
+                }
+                else mapCenter = Vector3.SmoothDamp(mapCenter, trackedPoint, ref trackVelocity,
                     TrackSmoothTime, Mathf.Infinity, dt);
-                mapZoom = Mathf.SmoothDamp(mapZoom, Mathf.Clamp(trackedViewSize / fit, 20 / fit, 2),
+                // A caller may ask for a closer view than the 20 m pinch limit (mobile boarding: 8 m).
+                float closest = Mathf.Clamp(trackedViewSize, 5, 20);
+                mapZoom = Mathf.SmoothDamp(mapZoom, Mathf.Clamp(trackedViewSize / fit, closest / fit, 2),
                     ref trackZoomVelocity, TrackSmoothTime, Mathf.Infinity, dt);
                 ApplyMapPose();
             }

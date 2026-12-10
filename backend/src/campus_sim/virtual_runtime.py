@@ -30,7 +30,7 @@ class VirtualTrip:
     return_route: RoutePlan
     returned: bool = False
     energy_by_leg_wh: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    dispatch_algorithm: str = "fifo"
+    dispatch_algorithm: str = "greedy"
     route_algorithm: str = "dijkstra"
 
     def consumed_at(self, now_s: float) -> float:

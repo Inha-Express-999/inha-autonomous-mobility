@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from campus_sim.crowd import CrowdPrior, road_groups
 from campus_sim.crowd_routing import plan_with_crowd
 from campus_sim.domain import CreateRequest, RequestStatus
+from campus_sim.environment import EnvironmentClock, EnvironmentUpdate
 from campus_sim.map_coordinates import MapCoordinates
 from campus_sim.planning import AStarPlanner, DijkstraPlanner, NoPath
 from campus_sim.service import MobilityService
@@ -92,6 +93,21 @@ def edge_durations(route, service):
     if len(route.edge_costs_s) == len(route.edge_ids):
         return route.edge_costs_s
     return tuple(service.costs.costs_s[identifier] for identifier in route.edge_ids)
+
+
+def physical_eta_s(physics):
+    """Seconds left on the current Unity route at the planned cruise speed; None while not driving.
+
+    An estimate only: corners, junction holds and LiDAR stops make the real trip longer.
+    """
+    if physics.get("status") != "DRIVING":
+        return None
+    points = physics.get("route_unity") or []
+    cruise = (physics.get("cruise_speed_kmh") or 0.) / 3.6
+    if len(points) < 2 or cruise <= 0:
+        return None
+    length = sum(math.hypot(b["x"] - a["x"], b["z"] - a["z"]) for a, b in pairwise(points))
+    return max(0., length - (physics.get("route_progress_m") or 0.)) / cruise
 
 
 def route_position(route, elapsed, service):
@@ -194,6 +210,8 @@ class DemoSession:
         self.physical_dispatch = PhysicalDispatcher(self)
         self.crowd = CrowdPrior.from_service(self.service, self.root)
         self.crowd_routing = self.crowd.config.routing.enabled
+        self.environment = EnvironmentClock(self.crowd.start_s, wall_clock)
+        self.crowd.clock_source = self.environment.time_of_day_s
         self._attach_crowd_routing()
         if recovery_path is not None:
             from campus_sim.recovery import RecoveryStore
@@ -210,6 +228,22 @@ class DemoSession:
             return self.crowd.routing_view(now_s, service.costs)
 
         service.crowd_costs = provider
+
+    def _sync_crowd_clock(self):
+        """The crowd prior reads the server environment clock shared by PC and mobile."""
+        self.crowd.clock_source = self.environment.time_of_day_s
+        self.crowd.override = None
+        self._crowd_changed()
+
+    def environment_state(self):
+        with self.lock:
+            return self.environment.snapshot()
+
+    def set_environment(self, update: EnvironmentUpdate):
+        with self.lock:
+            self.environment.apply(update)
+            self._sync_crowd_clock()
+            return self.environment.snapshot()
 
     def _crowd_changed(self):
         # Cached physical feasibility estimates were planned with the old costs.
@@ -252,6 +286,11 @@ class DemoSession:
         with self.lock:
             snapshot = self.crowd.snapshot(self.service._time_s)
             snapshot["routing"]["applied_to_route_cost"] = self.crowd_routing
+            # Same clock as the shared environment; "override" means an operator set the time.
+            snapshot["time_override"] = self.environment.time_overridden
+            snapshot["time_source"] = (
+                "operator_override" if self.environment.time_overridden else "configured_start"
+            )
             return {
                 "run_id": self.run_id,
                 "map_version": self.service.graph.map_version,
@@ -261,16 +300,21 @@ class DemoSession:
 
     def crowd_time(self, command: CrowdTime):
         with self.lock:
-            now = self.service._time_s
+            environment = self.environment
             if command.action == "next_peak":
-                self.crowd.next_peak(now)
+                current = environment.time_of_day_s()
+                later = [t for t in sorted(self.crowd.peak_targets()) if t > current + 60]
+                if later:
+                    environment.set_time(later[0])
+                else:
+                    environment.reset_time()
             elif command.action == "reset":
-                self.crowd.reset_time()
+                environment.reset_time()
             elif command.time_of_day is None:
                 raise ValueError("time_of_day is required for set")
             else:
-                self.crowd.set_time_of_day(now, command.time_of_day)
-            self._crowd_changed()
+                environment.set_time(command.time_of_day)
+            self._sync_crowd_clock()
             return self.crowd_state()
 
     def unity_roads(self):
@@ -308,6 +352,8 @@ class DemoSession:
             now = service._time_s
             active = {t.vehicle_id: t for t in service.trips.values() if not t.returned}
             vehicles = []
+            # Passenger-facing arrival estimate per request, computed here so clients only display it.
+            live_eta: dict[str, tuple[float, str]] = {}
             for vehicle in service.vehicles.values():
                 trip = active.get(vehicle.id)
                 charge = next(
@@ -338,6 +384,12 @@ class DemoSession:
                         if r.edge_ids
                     ]
                     remaining = max(0, trip.returns_at_s - now)
+                    if phase == "TO_PICKUP":
+                        live_eta[trip.request_id] = (max(0., trip.departed_at_s + trip.pickup_route.cost_s - now),
+                                                     "planned_route_cost")
+                    elif phase == "TO_DROPOFF":
+                        live_eta[trip.request_id] = (max(0., trip.departed_at_s + trip.pickup_route.cost_s
+                                                         + trip.delivery_route.cost_s - now), "planned_route_cost")
                 battery = service.batteries[vehicle.id]
                 vehicles.append(
                     {
@@ -345,6 +397,10 @@ class DemoSession:
                         "home_hub_id": service.home_hubs[vehicle.id]["id"],
                         "home_name": service.home_hubs[vehicle.id]["name"],
                         "position": position,
+                        # Computed for this snapshot; heading unknown for virtual playback.
+                        "pose_age_s": 0.0,
+                        "heading_known": False,
+                        "heading_unity_deg": 0.0,
                         "phase": phase,
                         "remaining_s": remaining,
                         "remaining_wh": battery.remaining_wh,
@@ -396,10 +452,16 @@ class DemoSession:
                                             obstacles_ignored=physics["obstacles_ignored"],
                                             lane_model=physics["lane_model"], lane_ids=physics["lane_ids"],
                                             lane_error_m=physics["lane_error_m"], lane_profile_hash=physics["lane_profile_hash"],
-                                            route_crowd=physics["route_crowd"])
+                                            route_crowd=physics["route_crowd"],
+                                            pose_age_s=round(physics["pose_age_s"], 3),
+                                            heading_known=True,
+                                            heading_unity_deg=round(math.degrees(physics["heading_unity_rad"]), 2))
                     job=next((j for j in self.physical_dispatch.jobs.values()
                               if j.vehicle_id==vehicle.id and not j.returned),None)
                     if job is not None:
+                        eta = physical_eta_s(physics) if job.phase in ("TO_PICKUP", "TO_DROPOFF") else None
+                        if eta is not None:
+                            live_eta[job.request_id] = (eta, "remaining_route_at_cruise_speed")
                         vehicles[-1].update(request_id=job.request_id,
                             transport_phase=job.phase,
                             phase="MANEUVER" if physics["status"]=="MANEUVER" else job.phase,
@@ -412,6 +474,10 @@ class DemoSession:
                 x, z = self.presentation_coordinates.to_unity(*entry["position"])
                 entry["position_unity"] = {"x": x, "y": 0.0, "z": z}
             requests = [r.model_dump(mode="json") for r in service.requests.values()]
+            for entry in requests:
+                eta, basis = live_eta.get(entry["id"], (-1., None))
+                entry["live_eta_s"] = round(eta, 1)
+                entry["live_eta_basis"] = basis
             queued = [r for r in requests if r["status"] == "QUEUED"]
             return {
                 "run_id": self.run_id,
@@ -424,6 +490,7 @@ class DemoSession:
                 "crowd_routing": self.crowd_routing,
                 "dispatch": service.dispatch_algorithm,
                 "recovery": self.recovery_state(),
+                "environment": self.environment.snapshot(),
                 "physical_dispatch": service.dispatch_algorithm,
                 "physical_dispatch_diagnostics": dict(self.physical_dispatch.diagnostics),
                 "map_version": service.graph.map_version,
@@ -567,6 +634,37 @@ class DemoSession:
             self.physical_dispatch.step()
             return ack
 
+    def cancel(self, request_id: str, command_id: str, owner_id: str):
+        with self.lock:
+            self.ensure_recovery()
+            self.service.step()
+            self.physical_dispatch._step()
+            ack = self.service.cancel_request(request_id, command_id, owner_id)
+            self.physical_dispatch.on_cancel(request_id)
+            self.checkpoint()
+            return ack
+
+    def preview_early_dropoff(self, request_id: str, owner_id: str) -> dict:
+        with self.lock:
+            self.ensure_recovery()
+            self.service.step()
+            self.physical_dispatch._step()
+            if request_id in self.service.external_request_ids:
+                return self.physical_dispatch.preview_early_dropoff(request_id, owner_id)
+            return self.service.preview_early_dropoff(request_id, owner_id)
+
+    def early_dropoff(self, request_id: str, command_id: str, owner_id: str):
+        with self.lock:
+            self.ensure_recovery()
+            self.service.step()
+            self.physical_dispatch._step()
+            if request_id in self.service.external_request_ids:
+                ack = self.physical_dispatch.early_dropoff(request_id, command_id, owner_id)
+            else:
+                ack = self.service.early_dropoff_request(request_id, command_id, owner_id)
+            self.checkpoint()
+            return ack
+
     def scenario(self, name):
         with self.lock:
             if self.recovery is not None:
@@ -595,18 +693,29 @@ class DemoSession:
             self.clock.paused = False
             return self.state()
 
-    def reset(self):
+    def reset(self, defaults: bool = False):
+        """New run. defaults=True (PC client boot) also restores the default planner,
+        dispatch policy, crowd routing and shared environment, and forgets restored requests."""
         with self.lock:
             self.ensure_recovery()
             planner = self.service.route_algorithm
             dispatch = self.service.dispatch_algorithm
             self.clock = SimulationClock(self.wall_clock)
             self.service = self.factory(clock=self.clock.read)
-            self.service.route_algorithm = planner
-            self.service.dispatch_algorithm = dispatch
+            self.service.route_algorithm = "astar" if defaults else planner
+            if not defaults:
+                self.service.dispatch_algorithm = dispatch
             self.run_id = uuid4().hex
             self.physical = UnityDriveSession(self, unity_map(self.service)["geometry_hash"])
             self.physical_dispatch = PhysicalDispatcher(self)
             self.crowd = CrowdPrior.from_service(self.service, self.root)
+            if defaults:
+                self.crowd_routing = self.crowd.config.routing.enabled
+                self.environment = EnvironmentClock(self.crowd.start_s, self.wall_clock)
+                if self.recovery is not None:
+                    self.recovery.restored_request_ids.clear()
+            self.crowd.clock_source = self.environment.time_of_day_s
             self._attach_crowd_routing()
+            if defaults:
+                self.checkpoint()
             return self.state()

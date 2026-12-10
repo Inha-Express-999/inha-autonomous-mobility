@@ -13,6 +13,14 @@ ROOT = Path(__file__).resolve().parents[2]
 EXPORT = ROOT / "Assets/CampusSim/Data/server_map.json"
 
 
+
+def without_clock(state):
+    """The shared environment clock runs in real time; compare everything else."""
+    state = dict(state)
+    environment = dict(state.pop("environment"))
+    environment.pop("time_of_day"); environment.pop("time_of_day_s")
+    return state, environment
+
 def test_unity_projection_and_export_match_all_web_nodes_hubs_and_stops():
     service = MobilityService.from_osm_map(clock=lambda: 0)
     data = unity_map(service)
@@ -40,7 +48,7 @@ def test_unity_endpoint_shares_web_session_and_never_changes_its_controls():
         data = client.get("/v1/demo/unity-map").json()
         web = client.get("/v1/demo/map").json()
         after = client.get("/v1/demo/state").json()
-        assert original == after
+        assert without_clock(original) == without_clock(after)
         assert data["map_version"] == web["map_version"] == after["map_version"]
         assert {n["id"] for n in data["nodes"]} == {n["id"] for n in web["nodes"]}
         assert {h["id"]: h["node_id"] for h in data["hubs"]} == {

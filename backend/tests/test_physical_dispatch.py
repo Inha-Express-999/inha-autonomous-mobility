@@ -352,3 +352,122 @@ def test_reconnect_at_each_transport_phase_completes_same_request(interrupted_ph
     assert job.returned and not session.physical_dispatch.busy("V01")
     assert len(session.service.requests) == 1
     assert len(session.physical_dispatch.jobs) == 1
+
+
+def test_cancel_while_moving_or_in_pickup_service_brakes_and_returns_home_immediately():
+    import math
+
+    # 1. Cancel immediately while still parked at home hub -> parks in place without looping.
+    s, p, token, wall = setup()
+    home_xy = p.coordinates.to_unity(*s.service.graph.nodes[s.service.home_nodes["V01"]])
+    ego = p.vehicles["V01"].ego
+    if math.dist((ego.x, ego.z), home_xy) <= 4.0:
+        r_home = request(s, command_id="cancel-at-home")
+        s.cancel(r_home.id, "cmd-cancel-home", "test")
+        assert r_home.status == RequestStatus.CANCELLED
+        assert s.physical_dispatch.jobs[r_home.id].returned
+        assert p.vehicles["V01"].status == "PARKED"
+
+    # 2. Cancel mid-drive toward pickup -> brakes first, then replans RETURNING without visiting pickup.
+    s, p, token, wall = setup()
+    r_drive = request(s, command_id="cancel-mid-drive", pickup_landmark_id="hitech", dropoff_landmark_id="dorm_3")
+    job = s.physical_dispatch.jobs[r_drive.id]
+    route = p.vehicles["V01"].route_unity
+    mid_idx = max(1, len(route) // 2)
+    a, b = route[mid_idx - 1], route[mid_idx]
+    heading = math.atan2(b[0] - a[0], b[1] - a[1])
+    wall[0] += 0.1
+    p.observation("V01", token, p.vehicles["V01"].ego.model_copy(
+        update=dict(tick=10, x=b[0], z=b[1], heading_rad=heading, speed_mps=3.5)
+    ))
+    s.cancel(r_drive.id, "cmd-cancel-drive", "test")
+    assert r_drive.status == RequestStatus.CANCELLED
+    assert job.phase == "RETURN_PENDING"
+    wall[0] += 0.1
+    braking = p.observation("V01", token, p.vehicles["V01"].ego.model_copy(
+        update=dict(tick=11, speed_mps=2.0)
+    ))
+    assert braking["emergency_stop"] and braking["target_speed_kmh"] == 0
+    wall[0] += 0.1
+    p.observation("V01", token, p.vehicles["V01"].ego.model_copy(
+        update=dict(tick=12, speed_mps=0.05)
+    ))
+    s.advance()
+    assert job.phase == "RETURNING"
+    assert p.vehicles["V01"].destination == "main_gate"
+
+    # 3. Cancel during PICKUP_SERVICE dwell -> cancels before boarding finishes and returns home.
+    s, p, token, wall = setup()
+    r_pickup = request(s, command_id="cancel-pickup-dwell")
+    observe(s, p, token, wall, arrive=True)
+    assert r_pickup.status == RequestStatus.PICKUP_SERVICE
+    s.cancel(r_pickup.id, "cmd-cancel-dwell", "test")
+    assert r_pickup.status == RequestStatus.CANCELLED
+    assert s.physical_dispatch.jobs[r_pickup.id].phase == "RETURNING"
+
+
+def test_physical_early_dropoff_brakes_and_redirects_to_nearest_stop_and_recovers(tmp_path):
+    import math
+    from campus_sim.recovery import RecoveryStore
+
+    db = tmp_path / "recovery.sqlite"
+    wall = [0.0]
+    s = DemoSession(wall_clock=lambda: wall[0], recovery_path=db)
+    p = s.physical
+    p.clock = lambda: wall[0]
+    token = p.connect("V01")
+    p.observation("V01", token, lane_ego(
+        s, schema_version=4, rear_axle_offset_m=-0.65,
+        half_length_m=1.55, half_width_m=0.46, obstacle_detection_enabled=False, rays=[],
+    ))
+    r = request(s, pickup_landmark_id="main_gate", dropoff_landmark_id="dorm_3")
+    observe(s, p, token, wall, arrive=True)
+    for _ in range(33):
+        observe(s, p, token, wall)
+    assert r.status == RequestStatus.IN_TRANSIT
+    job = s.physical_dispatch.jobs[r.id]
+    assert job.phase == "TO_DROPOFF"
+
+    # Vehicle is moving near the start of its delivery route (much closer to nearby stops than dorm_3).
+    route = p.vehicles["V01"].route_unity
+    a, b = route[0], route[min(2, len(route) - 1)]
+    heading = math.atan2(b[0] - a[0], b[1] - a[1])
+    wall[0] += 0.1
+    p.observation("V01", token, p.vehicles["V01"].ego.model_copy(
+        update=dict(tick=p.vehicles["V01"].ego.tick + 1, x=b[0], z=b[1], heading_rad=heading, speed_mps=3.2)
+    ))
+
+    preview = s.preview_early_dropoff(r.id, "test")
+    assert preview["landmark_id"] != "dorm_3"
+    ack = s.early_dropoff(r.id, "cmd-early-dropoff", "test")
+    assert ack.request.early_dropoff is True
+    assert ack.request.dropoff_landmark_id == preview["landmark_id"]
+    assert job.mission_id == "replan-required"
+
+    # While still moving > 0.2 m/s, observation commands braking.
+    wall[0] += 0.1
+    braking = p.observation("V01", token, p.vehicles["V01"].ego.model_copy(
+        update=dict(tick=p.vehicles["V01"].ego.tick + 1, speed_mps=1.5)
+    ))
+    assert braking["emergency_stop"] and braking["target_speed_kmh"] == 0
+
+    # Once braked <= 0.2 m/s, advance replans TO_DROPOFF to the nearer stop.
+    wall[0] += 0.1
+    p.observation("V01", token, p.vehicles["V01"].ego.model_copy(
+        update=dict(tick=p.vehicles["V01"].ego.tick + 1, speed_mps=0.0)
+    ))
+    s.advance()
+    assert job.mission_id == p.vehicles["V01"].mission_id
+    assert p.vehicles["V01"].destination == preview["landmark_id"]
+
+    # Verify SQLite recovery restores the early_dropoff flag and updated destination cleanly.
+    restored = DemoSession(wall_clock=lambda: wall[0], recovery_path=db)
+    assert restored.service.requests[r.id].early_dropoff is True
+    assert restored.service.requests[r.id].dropoff_landmark_id == preview["landmark_id"]
+
+    # Complete alighting at the new stop and return home.
+    observe(s, p, token, wall, arrive=True)
+    assert r.status == RequestStatus.DROPOFF_SERVICE
+    for _ in range(33):
+        observe(s, p, token, wall)
+    assert r.status == RequestStatus.COMPLETED

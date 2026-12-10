@@ -6,7 +6,13 @@ from fastapi.testclient import TestClient
 
 from campus_sim.api import create_app
 from campus_sim.domain import CreateRequest
-from campus_sim.web_demo import DemoControl, DemoSession, point_along, route_position
+from campus_sim.web_demo import (
+    DemoControl,
+    DemoSession,
+    physical_eta_s,
+    point_along,
+    route_position,
+)
 
 
 def command(identifier="web", **changes):
@@ -177,3 +183,30 @@ def test_http_page_assets_commands_validation_and_isolation():
         wall[0] += 100
         assert client.get("/v1/demo/state").json()["completed"] == 3
         assert client.post("/v1/demo/reset").json()["time_s"] == 0
+
+
+def test_live_eta_counts_down_to_pickup_then_dropoff_and_clears_after():
+    demo, wall = session()
+    request = demo.submit(command(pickup_landmark_id="building_5")).request
+    trip = demo.service.trips[request.id]
+    eta = lambda: next(r for r in demo.state()["requests"] if r["id"] == request.id)
+    demo.control(DemoControl(paused=False, speed=1))
+    assert trip.pickup_route.cost_s > 0
+    wall[0] += trip.pickup_route.cost_s * 0.5
+    first = eta()
+    assert first["live_eta_basis"] == "planned_route_cost"
+    assert first["live_eta_s"] == pytest.approx(trip.pickup_route.cost_s * 0.5, abs=0.2)
+    wall[0] += trip.pickup_route.cost_s * 0.5 + trip.delivery_route.cost_s * 0.25
+    riding = eta()
+    assert riding["live_eta_s"] == pytest.approx(trip.delivery_route.cost_s * 0.75, abs=0.2)
+    wall[0] += trip.delivery_route.cost_s
+    done = eta()
+    assert done["live_eta_s"] == -1 and done["live_eta_basis"] is None
+
+
+def test_physical_eta_uses_remaining_route_at_cruise_and_only_while_driving():
+    route = [{"x": 0., "z": 0.}, {"x": 30., "z": 0.}, {"x": 30., "z": 40.}]
+    physics = {"status": "DRIVING", "route_unity": route, "route_progress_m": 20., "cruise_speed_kmh": 18.}
+    assert physical_eta_s(physics) == pytest.approx(50 / 5)
+    assert physical_eta_s(physics | {"status": "MANEUVER"}) is None
+    assert physical_eta_s(physics | {"route_unity": route[:1]}) is None

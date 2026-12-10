@@ -12,8 +12,7 @@ namespace InhaExpress.Client.Presentation
         private Text title, detail, percentage;
         private RectTransform status, progressFill;
         private Button action;
-        private InputField address;
-        private bool mobile, showAddress;
+        private bool mobile;
         private int displayedProgress = -1;
 
         public static ClientStartupScreen Create(Transform parent, bool mobile)
@@ -99,10 +98,12 @@ namespace InhaExpress.Client.Presentation
             percentageRect.offsetMax = new Vector2(0, 20);
             progressFill = FixtureUiFactory.Panel(track, "Progress", Vector2.zero, Vector2.one,
                 Vector2.zero, Vector2.zero, FixtureUiPalette.Blue);
-            Round(track.GetComponent<Image>(), raycastTarget: false);
-            Round(progressFill.GetComponent<Image>(), raycastTarget: false);
+            // Pill ends: the rounded sprite's 9-unit corners scaled to half the bar height.
+            float barHeight = mobile ? 6 : 8;
+            Round(track.GetComponent<Image>(), radiusScale: 18f / barHeight, raycastTarget: false);
+            Round(progressFill.GetComponent<Image>(), radiusScale: 18f / barHeight, raycastTarget: false);
 
-            action = FixtureUiFactory.Button(footer, "Startup Connect", mobile ? "연결" : "다시 시도",
+            action = FixtureUiFactory.Button(footer, "Startup Connect", "다시 시도",
                 FixtureUiPalette.Surface, out var actionLabel);
             actionLabel.fontSize = 17;
             Round(action.GetComponent<Image>(), radiusScale: mobile ? .5f : 1f);
@@ -111,35 +112,16 @@ namespace InhaExpress.Client.Presentation
             colors.highlightedColor = colors.selectedColor = FixtureUiPalette.Blue;
             action.colors = colors;
             var actionRect = (RectTransform)action.transform;
-            actionRect.anchorMin = actionRect.anchorMax = Vector2.right;
-            actionRect.offsetMin = new Vector2(mobile ? -88 : -128, mobile ? 0 : 18);
+            // Mobile: a full-width button under the status text; PC: a compact one at the right.
+            actionRect.anchorMin = mobile ? Vector2.zero : Vector2.right;
+            actionRect.anchorMax = Vector2.right;
+            actionRect.offsetMin = new Vector2(mobile ? 0 : -128, mobile ? 0 : 18);
             actionRect.offsetMax = new Vector2(0, mobile ? 52 : 70);
             action.gameObject.SetActive(false);
-
-            if (!mobile) return;
-            var field = FixtureUiFactory.Panel(footer, "Startup Server Address", Vector2.zero, Vector2.right,
-                Vector2.zero, new Vector2(-100, 52), FixtureUiPalette.Surface);
-            address = field.gameObject.AddComponent<InputField>();
-            address.targetGraphic = field.GetComponent<Image>();
-            Round((Image)address.targetGraphic, radiusScale: .5f);
-            address.keyboardType = TouchScreenKeyboardType.URL;
-            address.textComponent = FixtureUiFactory.Text(field, "Address", "", 16, FixtureUiPalette.Ink, TextAnchor.MiddleLeft);
-            address.placeholder = FixtureUiFactory.Text(field, "Address Hint", "192.168.0.10:8765", 16,
-                FixtureUiPalette.Muted, TextAnchor.MiddleLeft);
-            foreach (var label in new[] { address.textComponent, (Text)address.placeholder })
-            {
-                label.rectTransform.offsetMin = new Vector2(16, 0);
-                label.rectTransform.offsetMax = new Vector2(-16, 0);
-                label.horizontalOverflow = HorizontalWrapMode.Overflow;
-            }
-            address.gameObject.SetActive(false);
         }
 
-        public void ConfigureConnection(string initialAddress, Action<string> connect)
-        {
-            if (address != null) address.SetTextWithoutNotify(initialAddress ?? string.Empty);
-            action.onClick.AddListener(() => connect(address != null ? address.text : null));
-        }
+        /// <summary>PC: retry the local server. Mobile: search the Wi-Fi for the PC server again.</summary>
+        public void ConfigureRetry(Action retry) => action.onClick.AddListener(() => retry());
 
         public void Show(string heading, int progress, string message = "", bool canRetry = false)
         {
@@ -157,14 +139,11 @@ namespace InhaExpress.Client.Presentation
                 progressFill.anchorMax = new Vector2(progress / 100f, 1);
                 percentage.text = progress + "%";
             }
-            if (address != null && canRetry && !showAddress)
+            if (action.gameObject.activeSelf != canRetry)
             {
-                showAddress = true;
-                status.anchoredPosition = Vector2.up * 68;
-                title.alignment = detail.alignment = TextAnchor.MiddleLeft;
-                address.gameObject.SetActive(true);
+                action.gameObject.SetActive(canRetry);
+                if (mobile) status.anchoredPosition = Vector2.up * (canRetry ? 68 : 0);
             }
-            action.gameObject.SetActive(canRetry || showAddress);
         }
 
         private void OnRectTransformDimensionsChange() => FitArtwork();

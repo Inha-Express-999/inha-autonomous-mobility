@@ -14,14 +14,15 @@ namespace InhaExpress.Client.Presentation
     public sealed class OperatorAlertStack : MonoBehaviour
     {
         private const int MaxAlerts = 3;
-        private const float FadeSeconds = .18f, Gap = 8, CardHeight = 52, SlidePixels = 14;
+        private const float FadeSeconds = .18f, Gap = 8, CardHeight = 52, MultiLineCardHeight = 58, SlidePixels = 14;
+        private const int MaxFontSize = 14, MinFontSize = 9;
 
         private sealed class Entry
         {
             public RectTransform rect;
             public CanvasGroup group;
             public string message;
-            public float shownAt, until, closingAt = -1, y;
+            public float height, shownAt, until, closingAt = -1, y;
         }
 
         private readonly List<Entry> entries = new List<Entry>();
@@ -67,16 +68,18 @@ namespace InhaExpress.Client.Presentation
                 OperatorAlertLevel.Error => FixtureUiPalette.Red,
                 _ => FixtureUiPalette.Blue
             };
-            string glyph = level switch
+            string iconName = level switch
             {
-                OperatorAlertLevel.Success => "√",
-                OperatorAlertLevel.Warning => "!",
-                OperatorAlertLevel.Error => "×",
-                _ => "i"
+                OperatorAlertLevel.Success => "success",
+                OperatorAlertLevel.Warning => "warning",
+                OperatorAlertLevel.Error => "error",
+                _ => "info"
             };
+            bool multiline = message.IndexOf('\n') >= 0;
+            float cardHeight = multiline ? MultiLineCardHeight : CardHeight;
             var card = FixtureUiFactory.Rect(stack, "Alert", new Vector2(.5f, 1), new Vector2(.5f, 1), Vector2.zero, Vector2.zero);
             card.pivot = new Vector2(.5f, 1);
-            card.sizeDelta = new Vector2(width, CardHeight);
+            card.sizeDelta = new Vector2(width, cardHeight);
             var group = card.gameObject.AddComponent<CanvasGroup>();
             group.alpha = 0;
             var surface = card.gameObject.AddComponent<Image>();
@@ -94,19 +97,55 @@ namespace InhaExpress.Client.Presentation
             var badgeImage = badge.gameObject.AddComponent<Image>();
             badgeImage.sprite = FixtureUiFactory.RoundedSprite(); badgeImage.type = Image.Type.Sliced;
             badgeImage.color = accent; badgeImage.raycastTarget = false;
-            FixtureUiFactory.Text(badge, "Glyph", glyph, 15, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
+            var iconSprite = Resources.Load<Sprite>("inha-icon-alert-" + iconName);
+            if (iconSprite != null)
+            {
+                var glyph = FixtureUiFactory.Rect(badge, "Glyph", Vector2.one * .5f, Vector2.one * .5f, new Vector2(-11, -11), new Vector2(11, 11));
+                var glyphImage = glyph.gameObject.AddComponent<Image>();
+                glyphImage.sprite = iconSprite; glyphImage.color = Color.white;
+                glyphImage.preserveAspect = true; glyphImage.raycastTarget = false;
+            }
+            else
+            {
+                string fallback = level switch
+                {
+                    OperatorAlertLevel.Success => "✓",
+                    OperatorAlertLevel.Warning => "!",
+                    OperatorAlertLevel.Error => "×",
+                    _ => "i"
+                };
+                FixtureUiFactory.Text(badge, "Glyph", fallback, 15, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
+            }
 
+            float boxWidth = Mathf.Max(40f, width - 68f);
+            float boxHeight = cardHeight - 8f;
             var text = FixtureUiFactory.Text(FixtureUiFactory.Rect(card, "Message", Vector2.zero, Vector2.one,
-                new Vector2(54, 4), new Vector2(-14, -4)), "Label", message, 14, FixtureUiPalette.Ink, TextAnchor.MiddleLeft);
-            text.resizeTextForBestFit = true; text.resizeTextMinSize = 11; text.resizeTextMaxSize = 14;
+                new Vector2(54, 4), new Vector2(-14, -4)), "Label", message, MaxFontSize, FixtureUiPalette.Ink, TextAnchor.MiddleLeft);
+            // Never wrap implicitly; only explicit '\n' breaks lines, and font size scales down to fit.
+            text.horizontalOverflow = HorizontalWrapMode.Overflow;
+            text.verticalOverflow = VerticalWrapMode.Overflow;
+            text.resizeTextForBestFit = false;
+            text.lineSpacing = 1.14f;
             text.supportRichText = false;
+            FitFontSize(text, boxWidth, boxHeight);
 
-            var entry = new Entry { rect = card, group = group, message = message };
+            var entry = new Entry { rect = card, group = group, message = message, height = cardHeight };
             var button = card.gameObject.AddComponent<Button>();
             button.targetGraphic = surface;
             button.transition = Selectable.Transition.None;
             button.onClick.AddListener(() => Close(entry));
             return entry;
+        }
+
+        private static void FitFontSize(Text text, float maxWidth, float maxHeight)
+        {
+            for (int size = MaxFontSize; size >= MinFontSize; size--)
+            {
+                text.fontSize = size;
+                if (text.preferredWidth <= maxWidth && text.preferredHeight <= maxHeight)
+                    return;
+            }
+            text.fontSize = MinFontSize;
         }
 
         private void Close(Entry entry)
@@ -136,7 +175,7 @@ namespace InhaExpress.Client.Presentation
                 float goal = -target + (entry.closingAt < 0 ? 0 : SlidePixels * (1 - fadeOut));
                 entry.y = Mathf.Lerp(entry.y, goal, 1 - Mathf.Exp(-18 * Time.unscaledDeltaTime));
                 entry.rect.anchoredPosition = new Vector2(0, entry.y);
-                target += CardHeight + Gap;
+                target += entry.height + Gap;
             }
         }
     }

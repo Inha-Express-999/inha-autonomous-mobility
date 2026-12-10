@@ -9,6 +9,8 @@ namespace InhaExpress.Client.Simulation
     public sealed class CampusPedestrianScenario : MonoBehaviour
     {
         private static CampusPedestrianScenario active;
+        private static PedestrianCrossingRetry pending;
+        private enum SpawnResult { Spawned, NoPlace, Failed }
         private PedestrianSpawnTrigger trigger;
         private float started;
         public GameObject Actor => trigger != null ? trigger.LastSpawned : null;
@@ -17,10 +19,14 @@ namespace InhaExpress.Client.Simulation
         private static void Register()
         {
             active = null;
+            pending = null;
+            PedestrianScenarioActions.SpawnSerial = 0;
             PedestrianScenarioActions.SpawnAhead = Spawn;
-            PedestrianScenarioActions.ReadStatus = () => active == null ? "" :
+            PedestrianScenarioActions.IsPending = () => pending != null;
+            PedestrianScenarioActions.IsBusy = () => pending != null || active != null && active.Actor != null;
+            PedestrianScenarioActions.ReadStatus = () => pending != null ? "횡단 가능한 도로를 찾는 중 · 찾으면 자동으로 등장" :
+                active == null ? "" :
                 active.Actor == null ? "횡단 완료 · 차량 안전 확인 후 재출발" :
-                active.Actor.GetComponent<SyntheticPedestrianWalker>().IsWaiting ? "주변을 살피는 중 · 5초 후 횡단" :
                 "보행자 횡단 중 · 차량 안전 확인";
         }
 
@@ -28,19 +34,57 @@ namespace InhaExpress.Client.Simulation
         {
             if (vehicle == null || vehicle.VehicleTransform == null) return "차량을 먼저 선택하세요";
             if (active != null && active.Actor != null) return "기존 보행자의 횡단이 끝난 후 다시 실행하세요";
+            var result = TrySpawnNow(vehicle, out var message);
+            if (result != SpawnResult.NoPlace)
+            {
+                if (result == SpawnResult.Spawned) CancelPending();
+                return message;
+            }
+            if (pending != null && pending.Vehicle == vehicle)
+                return vehicle.OperatorVehicleId + " 진행 방향에서 횡단 가능한 도로를 찾는 중입니다";
+            // No crossing space at this spot (junction, driveway, curb seam, obstacle): keep the
+            // request and retry as the vehicle drives on, so the crossing always happens once.
+            CancelPending();
+            pending = PedestrianCrossingRetry.Schedule(vehicle, retryVehicle =>
+            {
+                if (active != null && active.Actor != null) { pending = null; return true; }
+                var retried = TrySpawnNow(retryVehicle, out _);
+                if (retried == SpawnResult.NoPlace) return false;
+                pending = null;
+                return true;
+            });
+            Debug.Log("CAMPUS_PEDESTRIAN_UI_PENDING vehicle=" + vehicle.OperatorVehicleId);
+            return vehicle.OperatorVehicleId + " 진행 방향에서 횡단 가능한 도로를 찾는 중 · 찾으면 자동으로 등장합니다";
+        }
+
+        private static void CancelPending()
+        {
+            if (pending != null) Destroy(pending.gameObject);
+            pending = null;
+        }
+
+        private static SpawnResult TrySpawnNow(IOperatorVehicle vehicle, out string message)
+        {
+            message = null;
             var prefab = Resources.Load<GameObject>("Pedestrians/CrossingVisual");
-            if (prefab == null) return "보행자 에셋을 불러올 수 없습니다";
-            float lead = 10 + (vehicle.VehicleBody != null ? vehicle.VehicleBody.linearVelocity.magnitude * 5 : 0);
+            if (prefab == null) { message = "보행자 에셋을 불러올 수 없습니다"; return SpawnResult.Failed; }
+            float speed = vehicle.VehicleBody != null
+                ? Vector3.ProjectOnPlane(vehicle.VehicleBody.linearVelocity, Vector3.up).magnitude : 0;
+            var environment = PhysicalLidarSource.ReadEnvironment?.Invoke();
+            float lead = CrossingLead(speed, environment?.weather, environment?.road_condition);
             Vector3 center = default;
             Vector3[] path = null;
-            // Nearby alternatives avoid rejecting the whole action at a driveway,
-            // curb transition or junction seam. All candidates stay ahead on a road.
-            foreach (float offset in new[] { 0f, 4f, -4f, 8f, -8f })
+            // Only spots just beyond the stopping distance are used, so the actor appears
+            // close in front (not far down the road). Nearby alternatives cover a
+            // driveway, curb transition or junction seam; when none fits, the pending
+            // retry tries again every 0.25 s as the vehicle drives on.
+            foreach (float offset in new[] { 0f, 1.5f, 3f, 4.5f })
             {
-                if (TryCrossing(vehicle.VehicleTransform, Mathf.Max(6, lead + offset), out center,
+                if (TryCrossing(vehicle.VehicleTransform, lead + offset, out center,
                     out var start, out var end) && TryWalkPath(start, end, out path)) break;
+                path = null;
             }
-            if (path == null) return "앞쪽 도로에 횡단 공간이 없습니다 · 직선 도로에서 다시 실행하세요";
+            if (path == null) { message = "앞쪽 도로에 횡단 공간이 없습니다"; return SpawnResult.NoPlace; }
             if (active != null) Destroy(active.gameObject);
             var root = new GameObject("PC UI Synthetic Pedestrian Crossing");
             root.transform.position = center;
@@ -49,7 +93,7 @@ namespace InhaExpress.Client.Simulation
             var trigger = root.AddComponent<PedestrianSpawnTrigger>();
             trigger.GetComponent<BoxCollider>().enabled = false; // UI is the sole trigger in this fixture.
             trigger.pedestrianPrefab = prefab;
-            trigger.initialWaitSeconds = 5; // Visible waiting animation, then a continuous crossing.
+            trigger.initialWaitSeconds = 0; // Walks off at once; vanishes on reaching the far verge.
             trigger.walkingPath = path;
             trigger.spawnPoint = new GameObject("Crossing Start").transform;
             trigger.spawnPoint.SetParent(root.transform, false);
@@ -58,10 +102,37 @@ namespace InhaExpress.Client.Simulation
             trigger.destination.SetParent(root.transform, false);
             trigger.destination.position = path[path.Length - 1];
             active.trigger = trigger;
-            if (!trigger.TrySpawn()) { Destroy(root); return "보행자 생성에 실패했습니다"; }
+            if (!trigger.TrySpawn()) { Destroy(root); active = null; message = "보행자 생성에 실패했습니다"; return SpawnResult.Failed; }
+            PedestrianScenarioActions.SpawnSerial++;
             Debug.Log("CAMPUS_PEDESTRIAN_UI_SPAWN vehicle=" + vehicle.OperatorVehicleId);
-            return vehicle.OperatorVehicleId + " 앞 보행자 생성 · 주변 확인 5초 후 횡단";
+            message = vehicle.OperatorVehicleId + " 앞 보행자 생성 · 바로 횡단";
+            return SpawnResult.Spawned;
         }
+
+        /// <summary>
+        /// Distance ahead of the vehicle root at which the actor steps off the verge and
+        /// walks at once: the server's LiDAR stopping distance for the current speed and
+        /// weather (same synthetic reaction/deceleration/margin assumptions as
+        /// physical_lidar.evaluate_lidar) plus the body front and a small buffer. The
+        /// actor therefore appears close in front, yet never inside the braking distance.
+        /// The server then holds the vehicle until the person has cleared its lane.
+        /// </summary>
+        public static float CrossingLead(float speedMps, string weather = null, string road = null)
+        {
+            float v = Mathf.Max(0, speedMps);
+            bool clearDry = (weather == null || weather == "clear") && (road == null || road == "dry");
+            float deceleration = Mathf.Min(RoadDeceleration(road), WeatherDeceleration(weather));
+            float reaction = clearDry ? .3f : .5f, margin = clearDry ? .5f : 1f;
+            float stopping = reaction * v + v * v / (2 * Mathf.Max(.3f, deceleration)) + margin;
+            const float bodyFront = 2.5f, buffer = 3f;
+            return Mathf.Max(7, bodyFront + stopping + buffer);
+        }
+
+        private static float RoadDeceleration(string road) =>
+            road == "wet" ? 1.2f : road == "snow" ? .6f : road == "ice" ? .3f : 2f;
+
+        private static float WeatherDeceleration(string weather) =>
+            weather == "rain" ? 1.2f : weather == "snow" ? .6f : 2f;
 
         // Static map and Physics are used only to place the operator's test actor.
         // Neither the route nor this ground truth is sent to the safety planner.
@@ -76,8 +147,7 @@ namespace InhaExpress.Client.Simulation
             var nodes = new Dictionary<string, Vector3>();
             foreach (var node in map.Document.nodes) nodes[node.id] = node.position;
             var forward = Vector3.ProjectOnPlane(vehicle.forward, Vector3.up).normalized;
-            // Preserve the five-second looking-around animation without letting a
-            // moving vehicle pass the crossing before the actor starts walking.
+            // Just beyond the vehicle's stopping distance (see CrossingLead).
             var target = vehicle.position + forward * lead;
             target.y = 0;
             float best = 4; // Refuse crossings away from the mapped road.
@@ -90,7 +160,8 @@ namespace InhaExpress.Client.Simulation
                 var point = a + delta * Mathf.Clamp01(Vector3.Dot(target - a, delta) / delta.sqrMagnitude);
                 var ahead = Vector3.Dot(point - new Vector3(vehicle.position.x, 0, vehicle.position.z), forward);
                 float error = Vector3.Distance(point, target);
-                if (ahead < lead - 4 || ahead > lead + 4 || error >= best) continue;
+                // Tight window: the crossing must sit where it was asked for (close ahead).
+                if (ahead < lead - 1.5f || ahead > lead + 1.5f || error >= best) continue;
                 best = error; center = point; tangent = delta.normalized;
             }
             if (tangent == Vector3.zero) return false;

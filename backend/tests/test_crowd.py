@@ -14,6 +14,7 @@ from campus_sim.crowd import (
     length_inside_circle,
     road_groups,
 )
+from campus_sim.environment import EnvironmentUpdate
 from campus_sim.planning import RoadEdge, RoadGraph
 from campus_sim.web_demo import DemoControl, DemoSession
 
@@ -165,7 +166,8 @@ def test_real_map_peak_marks_biryong_avoid_and_offpeak_is_clear():
     assert demo.crowd_state()["roads"] == []
     road_ids = {road["road_id"] for road in demo.map["roads"]}
     assert len(road_ids) == len(demo.map["roads"])
-    peak = demo.crowd.snapshot(25 * 60)
+    demo.set_environment(EnvironmentUpdate(time_of_day="08:55"))  # shared clock, not the run clock
+    peak = demo.crowd.snapshot(0)
     levels = {(r["zone_id"], r["level"]) for r in peak["roads"]}
     assert ("biryong_plaza_front", "AVOID") in levels
     assert any(level == "CAUTION" for _, level in levels)
@@ -187,15 +189,17 @@ def test_api_serves_crowd_and_unity_roads_with_matching_hash():
     assert "crowd" not in client.get("/v1/demo/state").json()
 
 
-def test_crowd_follows_simulation_clock():
+def test_crowd_follows_shared_environment_clock_not_run_clock():
     wall = [0.0]
     demo = DemoSession(wall_clock=lambda: wall[0])
     demo.control(DemoControl(paused=False, speed=300))
-    wall[0] += 5  # 1500 s -> 08:55
+    demo.set_environment(EnvironmentUpdate(scale=60))
+    wall[0] += 25  # 25 s x 60 = 1500 s -> 08:55 on the shared clock
     demo.state()
     snapshot = demo.crowd_state()
     assert snapshot["time_of_day"] == "08:55:00"
     assert snapshot["roads"]
+    assert demo.state()["environment"]["time_of_day"] == "08:55:00"
 
 
 def test_time_override_moves_prior_only_and_cycles_through_peaks():

@@ -24,11 +24,55 @@ class LidarDecision:
     reason: str
     speed_cap_mps: float = 0.
     blocking_points: tuple[tuple[float, float], ...] = ()
+    # Tall returns (world x, z) inside the forward sweep / route corridor ahead.
+    corridor_points: tuple[tuple[float, float], ...] = ()
 
 
 # Assumption: a return lower than this above the local ground cannot be a
 # standing person or a vehicle body (kerbs, wheel stops). Geometry only.
 LOW_STRUCTURE_HEIGHT_M = .4
+
+
+# Moving-obstacle handling (simulation tuning, not measured): a corridor return
+# that shifted more than BLOCKER_MOVED_M against the scan ~1 s earlier marks the
+# blocker as moving. While the route corridor stays occupied after that (a person
+# may pause mid-crossing) the vehicle waits for the route to clear: no stop-and-go
+# creeping toward the person and no re-route, for at most MOVING_WAIT_MAX_S. A
+# blocker still there after that is handled as a static blockage (re-route).
+BLOCKER_MOVED_M = .35
+BLOCKER_HISTORY_S = 1.5
+MOVING_WAIT_MAX_S = 20.
+# Free route distance ahead of the bumper required to resume after a moving blocker.
+MOVING_RESUME_CLEARANCE_M = 6.
+
+
+def track_blocker_motion(vehicle, points, now):
+    """Record route-corridor returns; mark the blocker moving when they shifted.
+
+    World positions come from the vehicle's own localization and LiDAR returns
+    only (no tags, transforms or velocities). A static obstacle keeps its returns
+    in place; a crossing person's returns move away from where they were.
+    """
+    history = vehicle.blocker_history
+    history.append((now, tuple(points)))
+    while history and now - history[0][0] > BLOCKER_HISTORY_S:
+        history.pop(0)
+    if not points:
+        vehicle.moving_wait_since = None
+        return
+    earlier = next((sample for sample in history if now - sample[0] >= .8 and sample[1]), None)
+    if earlier is not None:
+        old = earlier[1]
+        moved = sum(1 for p in points if min(hypot(p[0]-q[0], p[1]-q[1]) for q in old) > BLOCKER_MOVED_M)
+        if moved >= max(1, .3 * len(points)):
+            vehicle.moving_blocker_at = now
+            vehicle.moving_wait_since = vehicle.moving_wait_since or now
+
+
+def waiting_for_moving_blocker(vehicle, now):
+    """Whether a blocker seen moving still holds the route corridor and is waited out."""
+    since = getattr(vehicle, "moving_wait_since", None)
+    return since is not None and now - since < MOVING_WAIT_MAX_S
 
 
 def clearance_margin(hit):
@@ -149,6 +193,7 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now, *, track_blockers=False):
     clearance = max(0., effective_range - max(body_front, body_rear))
     risk = False
     blocking_points = []
+    corridor_points = []
     upcoming = []
     walked = 0.
     for a, b in zip(vehicle.route_unity, vehicle.route_unity[1:]):
@@ -206,9 +251,13 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now, *, track_blockers=False):
                 break
             if kind_margin > .2:
                 blocking_points.append(world)
+                if y >= 0:
+                    corridor_points.append(world)
             continue
         if in_forward_sweep or in_reverse_sweep:
             clearance = min(clearance, max(0., distance))
+            if in_forward_sweep and kind_margin > .2:
+                corridor_points.append(world)
         # Also check the upcoming curved route, using the original route corridor.
         # While turning, the onward route starts at the post-turn pose; its
         # first metres are covered by the swept turn check instead.
@@ -218,6 +267,8 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now, *, track_blockers=False):
             ahead = walked + ratio*length - vehicle.progress_m
             if 0 <= ahead <= effective_range and error <= width + lane_error:
                 clearance = min(clearance, max(0., ahead - body_front))
+                if kind_margin > .2:
+                    corridor_points.append(world)
                 # Keep the straight TTC's standstill keep-out (body radius + margin)
                 # so a stopped vehicle never creeps toward a return on its route.
                 if hypot(x, y) <= max(body_front, body_rear) + kind_margin or ahead - body_front <= route_horizon:
@@ -236,11 +287,17 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now, *, track_blockers=False):
             vehicle.lidar_rrt_at_s = now
             vehicle.lidar_rrt_status = rrt_candidate(vehicle_id, vehicle, ego, hits)
         return LidarDecision(True, "LiDAR TTC/stopping-distance risk; brake before RRT / " + vehicle.lidar_rrt_status,
-                             blocking_points=tuple(blocking_points))
+                             blocking_points=tuple(blocking_points), corridor_points=tuple(corridor_points))
+    corridor = tuple(corridor_points)
     if vehicle.lidar_blocked:
-        vehicle.lidar_clear_frames = vehicle.lidar_clear_frames + 1 if clearance > 1. else 0
+        # After a moving blocker (e.g. a crossing person) the route must be clear for
+        # a few metres, not just past the bumper: no stop-and-go creeping toward it.
+        moving = waiting_for_moving_blocker(vehicle, now)
+        resume = min(MOVING_RESUME_CLEARANCE_M, max(1., effective_range - body_front - 1.)) if moving else 1.
+        vehicle.lidar_clear_frames = vehicle.lidar_clear_frames + 1 if clearance > resume else 0
         if vehicle.lidar_clear_frames < 5:
-            return LidarDecision(True, "LiDAR waiting for five clear scans")
+            return LidarDecision(True, "LiDAR waiting for moving obstacle to clear the route" if moving and clearance <= resume
+                                 else "LiDAR waiting for five clear scans", corridor_points=corridor)
         vehicle.lidar_blocked = False
         vehicle.lidar_rrt_status = "NOT_REQUESTED"
     # Even a clear 15 m scan cannot authorize the previous 40 km/h setting.
@@ -248,7 +305,8 @@ def evaluate_lidar(vehicle_id, vehicle, ego, now, *, track_blockers=False):
     available = max(0., clearance - margin)
     ar = deceleration * reaction_time
     cap = max(0., -ar + sqrt(ar * ar + 2 * deceleration * available))
-    return LidarDecision(False, f"LiDAR observed corridor clear / {frame.weather} / {frame.road_condition}", min(5., cap))
+    return LidarDecision(False, f"LiDAR observed corridor clear / {frame.weather} / {frame.road_condition}", min(5., cap),
+                         corridor_points=corridor)
 
 
 def rrt_candidate(vehicle_id, vehicle, ego, hits):

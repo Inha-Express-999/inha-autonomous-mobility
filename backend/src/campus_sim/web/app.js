@@ -113,7 +113,7 @@ function applyState(next){
   $("queue-count").textContent=next.queue.length;$("queue-badge").textContent=next.queue.length;
   $("completed-count").textContent=next.completed;$("charging-count").textContent=next.vehicles.filter(v=>v.phase==="CHARGING").length;
   $("play").innerHTML=icon(next.paused?"play":"pause")+`<span>${next.paused?"시작":"일시정지"}</span>`;$("speed").value=String(next.speed);
-  $("dispatch").value=next.dispatch||"fifo";$("dispatch-badge").textContent=`${policyNames[next.dispatch]||"FIFO"} 배차`;
+  $("dispatch").value=next.dispatch||"greedy";$("dispatch-badge").textContent=`${policyNames[next.dispatch]||"Greedy"} 배차`;
   $("planner").value=next.planner||"dijkstra";$("crowd-routing").value=next.crowd_routing===false?"off":"on";
   $("fifo-label").textContent=next.dispatch==="fifo"?`가용 FIFO ${next.vehicle_fifo.join(" → ")||"복귀 충전 대기"}`:`${policyNames[next.dispatch]} 비용 기반 배차`;
   const fleetKey=JSON.stringify(next.vehicles.map(v=>[v.id,crowdRouteText(v),v.phase,v.physical_status,v.motion_source,v.cruise_speed_kmh,v.measured_speed_kmh==null?null:Math.round(v.measured_speed_kmh),v.obstacles_ignored,v.destination,v.home_name,Math.floor(v.soc*1000),Math.ceil(v.remaining_s)]));

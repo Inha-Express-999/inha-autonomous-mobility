@@ -16,6 +16,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from campus_sim.fleet_cycle import FleetCycle, detected_cycle, matching_peer
+from campus_sim.physical_lidar import waiting_for_moving_blocker
 from campus_sim.map_coordinates import MapCoordinates, projection
 from campus_sim.crowd_routing import choose_route, plan_with_crowd
 from campus_sim.planning import AStarPlanner, DijkstraPlanner, NoPath, RoadGraph, CostSnapshot
@@ -286,6 +287,11 @@ class PhysicalVehicle:
     charge_return: bool = False  # Battery reserve reached: stop, then drive home to charge.
     pass_target: str | None = None  # Backed off to pass this parked vehicle next.
     route_crowd: dict | None = None  # Crowd prior routing decision of the current route.
+    # Route-corridor LiDAR returns (world x, z) of recent frames, for telling a moving
+    # obstacle (a crossing pedestrian) from a static blockage. Geometry only.
+    blocker_history: list = field(default_factory=list)
+    moving_blocker_at: float = -math.inf
+    moving_wait_since: float | None = None  # Route corridor held by a moving blocker since.
 
 
 def route_length_of(points):
@@ -436,6 +442,26 @@ class UnityDriveSession:
             return predicted
         finally:
             self.vehicles[vehicle_id] = live
+
+    def park_at_home(self, vehicle_id):
+        vehicle = self.vehicles.get(vehicle_id)
+        if vehicle is None:
+            return
+        vehicle.route_xy = []
+        vehicle.route_unity = []
+        vehicle.lane_ids = []
+        vehicle.lane_edge_ids = []
+        vehicle.goal_unity = None
+        vehicle.destination = None
+        vehicle.progress_m = 0.
+        vehicle.turn = None
+        vehicle.pending_command = None
+        vehicle.active_command = None
+        vehicle.mission_id = None
+        vehicle.recoverable = False
+        vehicle.stationary_since = None
+        vehicle.status = "PARKED"
+        vehicle.reason = "At home hub"
 
     def _resume_clock(self):
         self.session.clock.read()
@@ -693,6 +719,15 @@ class UnityDriveSession:
         now = self.clock()
         if vehicle.charge_return and self._return_to_charge(vehicle_id, vehicle, ego, response, now):
             return response
+        dispatcher = getattr(self.session, "physical_dispatch", None)
+        if dispatcher is not None and dispatcher.needs_mission_stop(vehicle_id):
+            reason = "Stopping to update transport mission"
+            vehicle.reason, vehicle.status = reason, "YIELDING"
+            vehicle.stationary_since = vehicle.creep_since = None
+            vehicle.creep_boost_mps = 0.
+            response.update(target_speed_kmh=0., steering_angle_rad=0., emergency_stop=True,
+                            status="YIELDING", reason=reason)
+            return response
         if not vehicle.route_unity or (vehicle.status == "ARRIVED" and self.fleet_cycle is None) or self.session.clock.paused:
             vehicle.stationary_since = vehicle.creep_since = None
             vehicle.creep_boost_mps = 0.
@@ -705,6 +740,18 @@ class UnityDriveSession:
         vehicle.lidar_hold_since = (vehicle.lidar_hold_since or now) if lidar_risk and vehicle.turn is None else None
         vehicle.turn_hold_since = (vehicle.turn_hold_since or now) if lidar_risk and vehicle.turn is not None else None
         vehicle.standoff_since = (vehicle.standoff_since or now) if lidar_risk else None
+        if lidar_risk and waiting_for_moving_blocker(vehicle, now):
+            # The returns blocking the route are moving (e.g. a pedestrian crossing):
+            # stop and wait for them to clear instead of avoiding the road or turning
+            # around. A blocker that stops moving, or keeps the route blocked for
+            # too long, falls back to the static-blockage re-route below.
+            if vehicle.lidar_hold_since is not None:
+                vehicle.lidar_hold_since = now
+            if vehicle.turn_hold_since is not None:
+                vehicle.turn_hold_since = now
+            reason = response["reason"] + " / moving obstacle: waiting until clear"
+            vehicle.reason = reason
+            response.update(reason=reason)
         recover = None
         if self.fleet_cycle is None:
             members = detected_cycle(self, vehicle_id, now)
@@ -1205,14 +1252,17 @@ class UnityDriveSession:
             return response
         lidar_speed_cap = math.inf
         if ego.schema_version >= 5:
-            from campus_sim.physical_lidar import evaluate_lidar
+            from campus_sim.physical_lidar import evaluate_lidar, track_blocker_motion
             peers = [entry for entry in self._fleet_peers(vehicle_id, ego, self.standoff_radius_m)
                      if entry[1].ego.schema_version >= 5 and abs(entry[1].ego.speed_mps) < .1
                      and entry[1].status not in {"ARRIVED", "PARKED"}] if abs(ego.speed_mps) < .05 else []
-            check = evaluate_lidar(vehicle_id, vehicle, ego, self.clock(), track_blockers=len(peers) >= 2)
+            # Blocking points are always collected; corridor returns also tell a
+            # moving obstacle (a crossing person) from a static blockage.
+            check = evaluate_lidar(vehicle_id, vehicle, ego, self.clock(), track_blockers=True)
+            track_blocker_motion(vehicle, check.corridor_points, self.clock())
             lidar_speed_cap = check.speed_cap_mps
             if check.stop:
-                vehicle.blocked_by = matching_peer(check.blocking_points, peers)
+                vehicle.blocked_by = matching_peer(check.blocking_points, peers) if len(peers) >= 2 else None
                 return stopped(check.reason)
         if vehicle.turn is not None:
             turn_command = vehicle.turn.update(ego)
@@ -1382,6 +1432,9 @@ class UnityDriveSession:
                     route_unity=[dict(x=p[0], y=0., z=p[1]) for p in v.route_unity],
                     route_progress_m=v.progress_m, route_algorithm=v.route_algorithm,
                     position=self.coordinates.from_unity(v.ego.x, v.ego.z) if v.ego else None,
+                    # Presentation timing: how old the reported pose is now, and its Unity heading.
+                    pose_age_s=max(0., self.clock() - v.received_s) if v.ego else None,
+                    heading_unity_rad=v.ego.heading_rad if v.ego else None,
                     routes=[dict(phase="TO_DROPOFF", points=v.route_xy)] if v.route_xy else [],
                     motion_source="unity_physics", battery_measured=False,
                     driving_profile=v.driving_profile, cruise_speed_kmh=v.cruise_speed_mps * 3.6,

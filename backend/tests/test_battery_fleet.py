@@ -45,6 +45,7 @@ def test_three_vehicles_assign_first_three_and_queue_fourth():
 
 def test_idle_vehicle_fifo_survives_lower_id_returning():
     service = fleet()
+    service.dispatch_algorithm = "fifo"
     first = submit(service, 1, "dorm_1")
     service.step(service.trips[first.id].returns_at_s)
     assert service.virtual_state()["vehicle_fifo"] == ["V02", "V03"]
@@ -78,6 +79,7 @@ def test_energy_formula_includes_loaded_delivery_and_empty_return_and_auxiliary(
 
 def test_battery_shortfall_skips_vehicle_without_rotating_other_ready_vehicles():
     service = fleet()
+    service.dispatch_algorithm = "fifo"
     service.batteries["V01"].remaining_wh = 350
     request = submit(service, 1)
     assert request.vehicle_id == "V02"

@@ -8,7 +8,7 @@ observation or an explicit closure, which are not implemented yet.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from itertools import pairwise
 from math import ceil, dist, exp, isfinite
@@ -180,6 +180,9 @@ class CrowdPrior:
         # Operator override of the prior's time of day only: (sim_time_s, time_of_day_s).
         # The simulation clock is never jumped (sensor age / command expiry depend on it).
         self.override: tuple[float, float] | None = None
+        # Optional shared clock (server environment): () -> time of day seconds. Used
+        # when no override is set, instead of the configured start + simulation time.
+        self.clock_source: Callable[[], float] | None = None
         self.roads = road_groups(graph)
         self.zones: list[CrowdZone] = []
         self.unavailable: list[dict] = []
@@ -228,6 +231,8 @@ class CrowdPrior:
         if self.override is not None:
             anchor_sim, anchor_tod = self.override
             return (anchor_tod + max(0.0, sim_time_s - anchor_sim)) % DAY_S
+        if self.clock_source is not None:
+            return float(self.clock_source()) % DAY_S
         return (self.start_s + sim_time_s) % DAY_S
 
     def peak_targets(self) -> list[float]:

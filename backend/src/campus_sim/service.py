@@ -59,7 +59,7 @@ class MobilityService:
     route_algorithm: str = "dijkstra"
     # Optional crowd prior provider: simulation time -> route cost view (or None).
     crowd_costs: Callable[[float], CrowdCostView | None] | None = field(default=None, repr=False)
-    dispatch_algorithm: str = "fifo"
+    dispatch_algorithm: str = "greedy"
     dispatch_log: list[dict] = field(default_factory=list)
     _defer_dispatch: bool = field(default=False, init=False, repr=False)
     _dispatch_opportunities: int = field(default=0, init=False, repr=False)
@@ -246,14 +246,156 @@ class MobilityService:
         request = self.requests.get(request_id)
         if request is None or request.owner_id != owner_id:
             raise KeyError("request not found")
-        if request.status not in {RequestStatus.QUEUED, RequestStatus.ASSIGNED}:
+        if request.status not in {
+            RequestStatus.QUEUED,
+            RequestStatus.ASSIGNED,
+            RequestStatus.PICKUP_SERVICE,
+        }:
             raise ValueError("request cannot be cancelled in its current state")
         # A dispatched vehicle remains reserved until its planned return, even
         # when a passenger cancels before pickup. No mid-edge teleportation.
         request.status = RequestStatus.CANCELLED
         request.vehicle_id = None
         request.eta_s = None
+        self.waiting_reasons.pop(request_id, None)
         self._dispatch_at(self._time_s)
+        ack = CommandAck(command_id=command_id, accepted=True, request=request)
+        self.commands[command_id] = ack
+        return ack
+
+    def _select_virtual_early_dropoff(self, request: RequestView) -> tuple[dict, RoutePlan, RoutePlan]:
+        from campus_sim.crowd_routing import plan_with_crowd
+        from campus_sim.planning import AStarPlanner, DijkstraPlanner, NoPath
+
+        if request.status is not RequestStatus.IN_TRANSIT:
+            raise ValueError("request cannot alight early in its current state")
+        trip = self.trips.get(request.id)
+        if trip is None or self.graph is None or self.costs is None:
+            raise ValueError("request has no active virtual trip")
+        edges_by_id = {edge.id: edge for edge in self.graph.edges}
+        edge_costs = (
+            trip.delivery_route.edge_costs_s
+            if len(trip.delivery_route.edge_costs_s) == len(trip.delivery_route.edge_ids)
+            else tuple(self.costs.costs_s[eid] for eid in trip.delivery_route.edge_ids)
+        )
+        elapsed = max(0.0, self._time_s - trip.pickup_at_s)
+        prefix_ids = []
+        prefix_costs = []
+        prefix_length = 0.0
+        prefix_poly = [trip.delivery_route.polyline[0]] if trip.delivery_route.polyline else []
+        pivot_node = self.stop_nodes[request.pickup_stop_id]
+        rem_s = 0.0
+        rem_m = 0.0
+        acc = 0.0
+        for eid, dur in zip(trip.delivery_route.edge_ids, edge_costs):
+            edge = edges_by_id[eid]
+            prefix_ids.append(eid)
+            prefix_costs.append(dur)
+            prefix_length += edge.length_m
+            prefix_poly.extend(edge.polyline[1:])
+            pivot_node = edge.v
+            if elapsed < acc + dur:
+                rem_s = (acc + dur) - elapsed
+                rem_m = edge.length_m * (rem_s / dur) if dur > 0 else 0.0
+                break
+            acc += dur
+        planner = AStarPlanner() if self.route_algorithm == "astar" else DijkstraPlanner()
+        crowd = self.crowd_view(self._time_s)
+        best = None
+        for landmark in self.landmarks.values():
+            try:
+                stop = self._select_stop(landmark.id, request.service_needs.requires_step_free)
+            except ValueError:
+                continue
+            stop_node = self.stop_nodes.get(stop.id)
+            if stop_node is None:
+                continue
+            tail = (
+                planner.search(self.graph, pivot_node, stop_node, self.costs)
+                if crowd is None
+                else plan_with_crowd(planner, self.graph, pivot_node, stop_node, crowd)
+            )
+            if isinstance(tail, NoPath):
+                continue
+            back = (
+                planner.search(self.graph, stop_node, trip.home_node, self.costs)
+                if crowd is None
+                else plan_with_crowd(planner, self.graph, stop_node, trip.home_node, crowd)
+            )
+            if isinstance(back, NoPath):
+                continue
+            tail_costs = (
+                tail.edge_costs_s
+                if len(tail.edge_costs_s) == len(tail.edge_ids)
+                else tuple(self.costs.costs_s[eid] for eid in tail.edge_ids)
+            )
+            delivery = RoutePlan(
+                map_version=trip.delivery_route.map_version,
+                cost_snapshot_id=tail.cost_snapshot_id,
+                edge_ids=(*prefix_ids, *tail.edge_ids),
+                polyline=tuple([*prefix_poly, *tail.polyline[1:]]) if prefix_poly else tail.polyline,
+                cost_s=sum(prefix_costs) + tail.cost_s,
+                length_m=prefix_length + tail.length_m,
+                stats=tail.stats,
+                edge_costs_s=(*prefix_costs, *tail_costs),
+                crowd=tail.crowd,
+            )
+            if self.battery_policy is not None:
+                _, e1, e2 = self._trip_energy((trip.pickup_route, delivery, back), request)
+                frac = min(1.0, elapsed / delivery.cost_s) if delivery.cost_s > 0 else 1.0
+                needed = e1 * (1.0 - frac) + e2
+                if needed > self.batteries[trip.vehicle_id].remaining_wh + 1e-7:
+                    continue
+            eta_s = rem_s + tail.cost_s
+            dist_m = rem_m + tail.length_m
+            rank = (
+                round(eta_s, 3),
+                round(dist_m, 3),
+                0 if stop.id == request.dropoff_stop_id else 1,
+                landmark.id,
+            )
+            info = {
+                "request_id": request.id,
+                "landmark_id": landmark.id,
+                "landmark_name": landmark.name,
+                "stop_id": stop.id,
+                "distance_m": dist_m,
+                "eta_s": eta_s,
+                "unchanged": stop.id == request.dropoff_stop_id,
+            }
+            if best is None or rank < best[0]:
+                best = (rank, info, delivery, back)
+        if best is None:
+            raise ValueError("no reachable safe dropoff stop")
+        return best[1], best[2], best[3]
+
+    @synchronized
+    def preview_early_dropoff(self, request_id: str, owner_id: str) -> dict:
+        self.step()
+        request = self.requests.get(request_id)
+        if request is None or request.owner_id != owner_id:
+            raise KeyError("request not found")
+        info, _, _ = self._select_virtual_early_dropoff(request)
+        return info
+
+    @synchronized
+    def early_dropoff_request(self, request_id: str, command_id: str, owner_id: str) -> CommandAck:
+        self.step()
+        cached = self.commands.get(command_id)
+        if cached is not None:
+            return cached
+        request = self.requests.get(request_id)
+        if request is None or request.owner_id != owner_id:
+            raise KeyError("request not found")
+        info, delivery, back = self._select_virtual_early_dropoff(request)
+        trip = self.trips[request.id]
+        request.dropoff_landmark_id = info["landmark_id"]
+        request.dropoff_stop_id = info["stop_id"]
+        request.early_dropoff = True
+        request.eta_s = info["eta_s"]
+        trip.delivery_route = delivery
+        trip.return_route = back
+        trip.energy_by_leg_wh = self._trip_energy((trip.pickup_route, delivery, back), request)
         ack = CommandAck(command_id=command_id, accepted=True, request=request)
         self.commands[command_id] = ack
         return ack

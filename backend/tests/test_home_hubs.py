@@ -93,6 +93,7 @@ def test_web_reset_restores_hub_positions_and_labels_with_stationary_home_charge
 
 def test_distributed_homes_keep_vehicle_fifo_instead_of_nearest_matching():
     service = MobilityService.from_osm_map(clock=lambda: 0)
+    service.dispatch_algorithm = "fifo"
     for i, expected in enumerate(("V01", "V02")):
         request = service.create_request(
             CreateRequest(

@@ -165,6 +165,7 @@ public static class MobileClientBuild
         int previousWidth = PlayerSettings.defaultScreenWidth, previousHeight = PlayerSettings.defaultScreenHeight;
         bool previousResizable = PlayerSettings.resizableWindow;
         var previousFullscreen = PlayerSettings.fullScreenMode;
+        bool previousNative = PlayerSettings.defaultIsNativeResolution;
         var graphicsFiles = new Dictionary<string, byte[]>();
         foreach (var file in new[] { "Assets/Settings/PC_RPAsset.asset", "Assets/Settings/Mobile_RPAsset.asset", "Assets/Settings/UniversalRenderPipelineGlobalSettings.asset" })
             if (File.Exists(file)) graphicsFiles.Add(file, File.ReadAllBytes(file));
@@ -179,6 +180,14 @@ public static class MobileClientBuild
             {
                 PlayerSettings.defaultScreenWidth = 390; PlayerSettings.defaultScreenHeight = 844;
                 PlayerSettings.fullScreenMode = FullScreenMode.Windowed; PlayerSettings.resizableWindow = true;
+            }
+            else if (!mobile && (target == BuildTarget.StandaloneWindows64 || target == BuildTarget.StandaloneOSX))
+            {
+                // PC operator: a resizable 16:9 window (drag the border; Alt+Enter still toggles fullscreen).
+                PlayerSettings.defaultIsNativeResolution = false;
+                PlayerSettings.defaultScreenWidth = 1600; PlayerSettings.defaultScreenHeight = 900;
+                PlayerSettings.fullScreenMode = FullScreenMode.Windowed; PlayerSettings.resizableWindow = true;
+                PlayerSettings.allowFullscreenSwitch = true;
             }
             var scenes = sceneOverride ?? (mobile ? Scenes : new[] {
                 "Assets/CampusSim/Scenes/PC_Bootstrap.unity", "Assets/CampusSim/Scenes/CampusWorld.unity",
@@ -205,6 +214,7 @@ public static class MobileClientBuild
             PlayerSettings.defaultInterfaceOrientation = previousOrientation;
             PlayerSettings.defaultScreenWidth = previousWidth; PlayerSettings.defaultScreenHeight = previousHeight;
             PlayerSettings.fullScreenMode = previousFullscreen; PlayerSettings.resizableWindow = previousResizable;
+            PlayerSettings.defaultIsNativeResolution = previousNative;
             AssetDatabase.DisallowAutoRefresh();
             try
             {

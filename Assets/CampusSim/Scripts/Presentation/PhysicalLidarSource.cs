@@ -47,5 +47,8 @@ namespace InhaExpress.Client.Presentation
         public static Func<float, bool> ApplyClockScale;
         // Jumps COZY time of day to (hour, minute); display/crowd-prior clock only.
         public static Func<int, int, bool> ApplyClockTime;
+        // Seconds-precision COZY time of day used to follow the server's shared clock; negative when unavailable.
+        public static Func<float> ReadClockSeconds;
+        public static Func<float, bool> ApplyClockSeconds;
     }
 }

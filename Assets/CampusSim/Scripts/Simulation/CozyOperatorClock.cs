@@ -49,6 +49,24 @@ namespace InhaExpress.Client.Simulation
             return true;
         }
 
+        /// <summary>Shown COZY time of day in seconds (0..86400); negative when no COZY sphere is active.</summary>
+        public static float ReadSeconds()
+        {
+            var time = Ensure() ? CozyWeather.instance.timeModule : null;
+            if (time == null || time.currentTime == null) return -1f;
+            return Mathf.Repeat((float)time.currentTime, 1f) * SecondsPerDay;
+        }
+
+        /// <summary>Jumps the shown COZY time to a server time of day in seconds (display/crowd-prior clock only).</summary>
+        public static bool SetSeconds(float seconds)
+        {
+            if (float.IsNaN(seconds) || float.IsInfinity(seconds) || !Ensure()) return false;
+            var time = CozyWeather.instance.timeModule;
+            if (time == null) return false;
+            time.currentTime = (MeridiemTime)(Mathf.Repeat(seconds, SecondsPerDay) / SecondsPerDay);
+            return true;
+        }
+
         private void Awake() => sphere = GetComponent<CozyWeather>();
 
         // After COZY's own Update (profile speed); replaces that step with the real-time rate.

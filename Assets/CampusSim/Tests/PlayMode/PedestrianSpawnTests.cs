@@ -12,8 +12,24 @@ namespace InhaExpress.Client.Tests
 {
     public sealed class PedestrianSpawnTests
     {
+        [Test]
+        public void CrossingAppearsCloseAheadButBeyondTheStoppingDistance()
+        {
+            Assert.That(CampusPedestrianScenario.CrossingLead(0), Is.EqualTo(7).Within(.01f));
+            foreach (float v in new[] { 2f, 3.5f, 5f })
+            {
+                float lead = CampusPedestrianScenario.CrossingLead(v, "clear", "dry");
+                float stopping = .3f * v + v * v / 4 + .5f; // Server dry assumption.
+                Assert.That(lead - 2.5f, Is.GreaterThan(stopping + 2), "v=" + v);
+                Assert.That(lead, Is.LessThan(15), "Close in front at v=" + v + ", not far down the road.");
+            }
+            // Rain lengthens the braking distance, so the actor appears farther ahead.
+            float wet = CampusPedestrianScenario.CrossingLead(5, "rain", "wet");
+            Assert.That(wet - 2.5f, Is.GreaterThan(.5f * 5 + 25 / 2.4f + 1 + 2));
+        }
+
         [UnityTest]
-        public IEnumerator OperatorCrossingShowsAnimatedIdleThenWalksAfterFiveSeconds()
+        public IEnumerator OperatorCrossingWalksAtOnceAndVanishesOnArrival()
         {
             var vehicle = new GameObject("Animated waiting vehicle");
             var ground = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -74,7 +90,7 @@ namespace InhaExpress.Client.Tests
                 var actor = scenario.Actor;
                 Assert.That(actor, Is.Not.Null, message);
                 var trigger = fixture.GetComponent<PedestrianSpawnTrigger>();
-                Assert.That(trigger.initialWaitSeconds, Is.EqualTo(5));
+                Assert.That(trigger.initialWaitSeconds, Is.EqualTo(0), "The actor walks off as soon as it appears.");
                 Assert.That(trigger.spawnPoint.position.x - vehicle.transform.position.x, Is.LessThan(-4));
                 Assert.That(trigger.destination.position.x - vehicle.transform.position.x, Is.GreaterThan(4));
                 Assert.That(trigger.spawnPoint.position.z, Is.EqualTo(trigger.destination.position.z).Within(.01f));
@@ -82,35 +98,22 @@ namespace InhaExpress.Client.Tests
                     Is.True, "The walking path must step over the curb, not reject it or walk through it.");
                 var animator = actor.GetComponentInChildren<Animator>();
                 Assert.That(animator.runtimeAnimatorController, Is.TypeOf<AnimatorOverrideController>());
-                Assert.That(animator.GetBool("walk"), Is.False);
-                // Inspect bone motion even though this isolated fixture is off screen.
+                Assert.That(animator.GetBool("walk"), Is.True, "No idle wait before the crossing.");
                 animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
                 animator.Update(0);
-                Assert.That(animator.GetCurrentAnimatorStateInfo(0).IsName("Idle 1"), Is.True);
-                var head = animator.GetBoneTransform(HumanBodyBones.Head);
-                var before = actor.transform.position;
-                var headBefore = head.localRotation;
-                CapturePose(actor, "idle-start");
-                yield return new WaitForSeconds(1.1f);
-                Assert.That(Vector3.Distance(actor.transform.position, before), Is.LessThan(.01f),
-                    "The collider stays stationary while the visual looks around.");
-                Assert.That(Quaternion.Angle(headBefore, head.localRotation), Is.GreaterThan(5),
-                    "Idle must visibly animate the head instead of appearing frozen.");
-                Assert.That(animator.GetBool("walk"), Is.False);
-                var headLeft = head.localRotation;
-                CapturePose(actor, "idle-look-left");
-                yield return new WaitForSeconds(3.2f);
-                Assert.That(Vector3.Distance(actor.transform.position, before), Is.LessThan(.01f));
-                Assert.That(animator.GetBool("walk"), Is.False, "Keep the explicit five-second wait.");
-                Assert.That(Quaternion.Angle(headLeft, head.localRotation), Is.GreaterThan(8),
-                    "The idle should visibly look in both directions during the wait.");
-                CapturePose(actor, "idle-look-right");
-                yield return new WaitForSeconds(1.2f);
-                Assert.That(Vector3.Dot(actor.transform.position - before, vehicle.transform.right),
-                    Is.GreaterThan(.3f), "Walk across after the idle period.");
                 Assert.That(animator.GetCurrentAnimatorStateInfo(0).IsName("Walking"), Is.True);
+                var before = actor.transform.position;
+                CapturePose(actor, "walking-start");
+                yield return new WaitForSeconds(1f);
+                Assert.That(Vector3.Dot(actor.transform.position - before, vehicle.transform.right),
+                    Is.GreaterThan(.8f), "Walks across from the first second.");
                 CapturePose(actor, "walking");
                 Assert.That(PedestrianScenarioActions.SpawnAhead(selected), Does.Contain("기존 보행자"));
+                float crossing = Vector3.Distance(trigger.spawnPoint.position, trigger.destination.position) / trigger.walkingSpeed;
+                float deadline = Time.time + crossing + 2f;
+                while (actor != null && Time.time < deadline) yield return null;
+                Assert.That(actor == null, Is.True, "The actor disappears as soon as it reaches the far verge.");
+                Assert.That(PedestrianScenarioActions.IsBusy(), Is.False);
             }
             finally
             {
@@ -217,9 +220,7 @@ namespace InhaExpress.Client.Tests
                 Assert.That(Vector3.Distance(before, actor.transform.position), Is.GreaterThan(.3f));
                 Assert.That(animator.GetCurrentAnimatorStateInfo(0).IsName("Walking"), Is.True);
                 yield return new WaitForSeconds(1.5f);
-                Assert.That(animator.GetBool("walk"), Is.False, "Arrival switches to idle.");
-                yield return new WaitForSeconds(2.2f);
-                Assert.That(actor == null, Is.True, "Arrived actor must clean itself up.");
+                Assert.That(actor == null, Is.True, "The actor disappears as soon as it arrives.");
             }
             finally
             {

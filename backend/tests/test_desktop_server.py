@@ -9,6 +9,14 @@ from campus_sim.api import create_app
 from campus_sim.desktop_server import watch_parent
 
 
+
+def without_clock(state):
+    """The shared environment clock runs in real time; compare everything else."""
+    state = dict(state)
+    environment = dict(state.pop("environment"))
+    environment.pop("time_of_day"); environment.pop("time_of_day_s")
+    return state, environment
+
 def test_desktop_identity_is_the_same_web_session_and_map():
     with TestClient(create_app()) as client:
         info = client.get("/v1/desktop/info").json()
@@ -21,7 +29,7 @@ def test_desktop_identity_is_the_same_web_session_and_map():
         assert info["process_id"] == os.getpid()
         assert info["project_version"] == __version__
         assert info["simulation_only"] is True
-        assert client.get("/v1/demo/state").json() == state
+        assert without_clock(client.get("/v1/demo/state").json()) == without_clock(state)
 
 
 def test_parent_shutdown_command_and_closed_pipe_both_stop_only_owned_server():

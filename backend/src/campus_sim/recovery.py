@@ -114,7 +114,7 @@ class RecoveryStore:
                     or job.vehicle_id not in s.service.vehicles
                 ):
                     raise ValueError("Invalid job reference")
-                if requests[key].vehicle_id != job.vehicle_id:
+                if requests[key].status.value != "CANCELLED" and requests[key].vehicle_id != job.vehicle_id:
                     raise ValueError("Invalid vehicle assignment")
                 if not job.returned:
                     if job.vehicle_id in active:

@@ -449,3 +449,90 @@ def test_manoeuvre_sweep_uses_the_measured_body_not_the_symmetric_bound():
     centre = (0., -.65)  # Rear axle.
     assert not manoeuvre_blocked(ego, SimpleNamespace(arcs=[forward]), centre, 0.)
     assert manoeuvre_blocked(ego, SimpleNamespace(arcs=[backward]), centre, 0.)  # 1 m to the kerb, 2 m reverse.
+
+
+
+def _crossing_test(walk_mps, pause_s=0.):
+    """A person crosses the route ahead, optionally pausing in the vehicle's lane.
+
+    The stand-in LiDAR returns a small ring of points; the controller never
+    receives the person's pose or velocity. Returns (session, result dict).
+    """
+    clock = ss.Clock()
+    session = DemoSession()
+    physical = session.physical
+    physical.clock = clock
+    token = physical.connect("V01")
+    vehicle = ss.home_pose(session, "V01")
+    tick = 1
+    physical.observation("V01", token, ss.observation(session, vehicle, tick))
+    command = AutoMission(run_id=session.run_id, command_id="cross", stop_id="library_road_candidate",
+                          driving_profile="campus_lidar", cruise_speed_kmh=18)
+    physical.mission("V01", command)
+    live = physical.vehicles["V01"]
+    route, walked = list(live.route_unity), 0.
+    for a, b in zip(route, route[1:]):
+        if walked + math.dist(a, b) >= 45:
+            ratio = (45 - walked) / math.dist(a, b)
+            centre = (a[0] + ratio * (b[0] - a[0]), a[1] + ratio * (b[1] - a[1]))
+            normal = ((b[1] - a[1]) / math.dist(a, b), -(b[0] - a[0]) / math.dist(a, b))
+            break
+        walked += math.dist(a, b)
+    mission_id, started_at, stopped, avoided = live.mission_id, None, 0., set()
+    restarts, was_stopped, in_lane = 0, False, False
+    start_offset = 2.5  # The route is the lane centre line: start on the right verge.
+    while clock.t < 240:
+        if started_at is None and math.dist((vehicle.x, vehicle.z), centre) <= 20:
+            started_at = clock.t  # Steps off the verge when the vehicle approaches.
+        if started_at is not None:
+            # Walk to the lane centre, stand there for pause_s, then cross both lanes.
+            walking = clock.t - started_at
+            to_centre = start_offset / walk_mps
+            if walking > to_centre:
+                walking = to_centre + max(0., walking - to_centre - pause_s)
+            offset = start_offset - walk_mps * walking
+            body = (centre[0] + normal[0] * offset, centre[1] + normal[1] * offset)
+            in_lane = abs(offset) < 1.5
+            ss.OBSTACLES[:] = [] if offset < -6 else [
+                (body[0] + .25 * math.cos(k), body[1] + .25 * math.sin(k)) for k in range(6)]
+        tick += 1
+        clock.t += ss.DT_S
+        response = physical.observation("V01", token, ss.observation(session, vehicle, tick))
+        avoided |= set(live.avoid_edges)
+        if response["status"] == "ARRIVED":
+            return session, dict(arrived=True, mission_kept=live.mission_id == mission_id,
+                                 avoided=avoided, stopped_s=stopped, met=started_at is not None,
+                                 restarts=restarts)
+        vehicle.step(response)
+        if started_at is not None and abs(vehicle.speed) < .05 and ss.OBSTACLES:
+            stopped += ss.DT_S
+        # Stop-and-go toward a person still in the lane ahead (creeping up to them).
+        restarts += was_stopped and abs(vehicle.speed) >= .05 and in_lane and math.dist((vehicle.x, vehicle.z), centre) > 2
+        was_stopped = abs(vehicle.speed) < .05
+    return session, dict(arrived=False, avoided=avoided, stopped_s=stopped, met=started_at is not None)
+
+
+def test_crossing_pedestrian_is_waited_for_not_rerouted_around():
+    # Pausing 4 s in the lane outlasts the 3 s static-blockage re-route; the vehicle
+    # must stop, wait and continue on the same road (no avoided edge, no turnaround).
+    _, result = _crossing_test(1.3, pause_s=4.)
+    assert result["met"] and result["arrived"] and result["mission_kept"], result
+    assert result["stopped_s"] > 3., result
+    assert not result["avoided"], result
+    assert result["restarts"] == 0, result  # Waits in place; no creeping up to the person.
+
+
+def test_plain_crossing_is_passed_after_it_clears():
+    _, result = _crossing_test(1.3)
+    assert result["met"] and result["arrived"] and not result["avoided"], result
+
+
+def test_slow_crossing_is_waited_out_without_creeping():
+    _, result = _crossing_test(.6)
+    assert result["arrived"] and not result["avoided"] and result["restarts"] == 0, result
+
+
+def test_obstacle_that_stops_moving_is_still_rerouted_around():
+    # A blocker that stays put long after it moved is treated as a blockage again.
+    session, result = _crossing_test(1.3, pause_s=200.)
+    assert result["avoided"], result

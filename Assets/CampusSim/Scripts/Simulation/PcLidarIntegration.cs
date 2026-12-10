@@ -37,6 +37,8 @@ namespace InhaExpress.Client.Simulation
             PhysicalLidarSource.ApplyClockTime = CozyOperatorClock.SetTime;
             PhysicalLidarSource.ReadClockScale = () => CozyOperatorClock.Scale;
             PhysicalLidarSource.ApplyClockScale = CozyOperatorClock.SetScale;
+            PhysicalLidarSource.ReadClockSeconds = CozyOperatorClock.ReadSeconds;
+            PhysicalLidarSource.ApplyClockSeconds = CozyOperatorClock.SetSeconds;
         }
 
         private static void ReadSelectedEnvironment(out LidarSensorRig.WeatherCondition weather,

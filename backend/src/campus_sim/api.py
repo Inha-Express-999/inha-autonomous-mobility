@@ -12,6 +12,7 @@ from campus_sim.avoidance_demo import AvoidancePreview, avoidance_preview
 from campus_sim.avoidance_simulation import simulate_avoidance
 from campus_sim.dispatch_comparison import DispatchComparison, compare_dispatch
 from campus_sim.domain import CommandAck, CreateRequest, Landmark, RequestView
+from campus_sim.environment import EnvironmentUpdate
 from campus_sim.service import MobilityService
 from campus_sim.unity_map import unity_map
 from campus_sim.web_demo import CrowdTime, DemoControl, DemoPlan, DemoScenario, DemoSession
@@ -25,6 +26,11 @@ class EditorMapReload(BaseModel):
 
 
 class PassengerCancellation(BaseModel):
+    owner_id: str = Field(min_length=1, max_length=128)
+    command_id: str = Field(min_length=1, max_length=128)
+
+
+class PassengerEarlyDropoff(BaseModel):
     owner_id: str = Field(min_length=1, max_length=128)
     command_id: str = Field(min_length=1, max_length=128)
 
@@ -47,7 +53,7 @@ def create_app(service: MobilityService | None = None) -> FastAPI:
             with suppress(asyncio.CancelledError):
                 await task
 
-    app = FastAPI(title="Inha Mobil API", version="0.6.14.0", lifespan=lifespan)
+    app = FastAPI(title="Inha Mobil API", version="0.6.15.0", lifespan=lifespan)
     app.state.service = service or MobilityService.from_osm_map()
     app.state.demo = None
     app.state.demo_lock = RLock()
@@ -80,6 +86,17 @@ def create_app(service: MobilityService | None = None) -> FastAPI:
     def demo_crowd_time(command: CrowdTime):
         try:
             return demo().crowd_time(command)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.get("/v1/demo/environment")
+    def demo_environment():
+        return demo().environment_state()
+
+    @app.post("/v1/demo/environment")
+    def demo_set_environment(command: EnvironmentUpdate):
+        try:
+            return demo().set_environment(command)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -207,8 +224,9 @@ def create_app(service: MobilityService | None = None) -> FastAPI:
             raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.post("/v1/demo/reset")
-    def demo_reset():
-        return demo().reset()
+    def demo_reset(defaults: bool = False):
+        """defaults=true: PC client boot reset (policies and shared environment too)."""
+        return demo().reset(defaults=defaults)
 
     @app.post("/v1/demo/scenario")
     def demo_scenario(command: DemoScenario):
@@ -240,10 +258,37 @@ def create_app(service: MobilityService | None = None) -> FastAPI:
             if request is None or request.owner_id != command.owner_id:
                 raise HTTPException(status_code=404, detail="request not found")
             try:
-                session.ensure_recovery()
-                ack = session.service.cancel_request(request_id, command.command_id, command.owner_id)
-                session.checkpoint()
-                return ack
+                return session.cancel(request_id, command.command_id, command.owner_id)
+            except KeyError as error:
+                raise HTTPException(status_code=404, detail="request not found") from error
+            except ValueError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.get("/v1/demo/passengers/requests/{request_id}/early-dropoff")
+    def passenger_early_dropoff_preview(request_id: str, owner_id: str):
+        session = demo()
+        with session.lock:
+            request = session.service.requests.get(request_id)
+            if request is None or request.owner_id != owner_id:
+                raise HTTPException(status_code=404, detail="request not found")
+            try:
+                return session.preview_early_dropoff(request_id, owner_id)
+            except KeyError as error:
+                raise HTTPException(status_code=404, detail="request not found") from error
+            except ValueError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post("/v1/demo/passengers/requests/{request_id}/early-dropoff", response_model=CommandAck)
+    def passenger_early_dropoff(request_id: str, command: PassengerEarlyDropoff):
+        session = demo()
+        with session.lock:
+            request = session.service.requests.get(request_id)
+            if request is None or request.owner_id != command.owner_id:
+                raise HTTPException(status_code=404, detail="request not found")
+            try:
+                return session.early_dropoff(request_id, command.command_id, command.owner_id)
+            except KeyError as error:
+                raise HTTPException(status_code=404, detail="request not found") from error
             except ValueError as error:
                 raise HTTPException(status_code=409, detail=str(error)) from error
 
@@ -252,12 +297,9 @@ def create_app(service: MobilityService | None = None) -> FastAPI:
         session = demo()
         try:
             with session.lock:
-                session.ensure_recovery()
-                ack = session.service.cancel_request(
+                return session.cancel(
                     request_id, f"web-cancel-{request_id}", "web-demo"
                 )
-                session.checkpoint()
-                return ack
         except KeyError as error:
             raise HTTPException(status_code=404, detail="request not found") from error
         except ValueError as error:

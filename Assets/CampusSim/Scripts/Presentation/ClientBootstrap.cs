@@ -4,6 +4,7 @@ using InhaExpress.Client.Domain;
 using InhaExpress.Client.Networking;
 using InhaExpress.Client.MapClient;
 using UnityEngine;
+using UnityEngine.Networking;
 using UnityEngine.SceneManagement;
 
 namespace InhaExpress.Client.Presentation
@@ -17,10 +18,17 @@ namespace InhaExpress.Client.Presentation
         [SerializeField] private bool autoStartLocalServer = true;
 
         private static ClientBootstrap instance;
+        // The mobile preview window is sized once per app launch; a settings restart keeps its size and position.
+        private static bool windowSized;
+        private string bootScenePath;
         public ClientRuntimeHost Runtime { get; private set; }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void ResetStatics() => instance = null;
+        private static void ResetStatics()
+        {
+            instance = null;
+            windowSized = false;
+        }
 
         public string WorldScenePath => worldScenePath;
         public string RoleScenePath => roleScenePath;
@@ -41,7 +49,32 @@ namespace InhaExpress.Client.Presentation
                 return;
             }
             instance = this;
+            // Remember the bootstrap scene before DontDestroyOnLoad moves this object out of it.
+            bootScenePath = gameObject.scene.path;
             DontDestroyOnLoad(gameObject);
+        }
+
+        /// <summary>
+        /// Settings → restart: drop the loaded world/role scenes and this persistent object, then reload the
+        /// bootstrap scene so the startup screen runs again. A PC keeps the local server it launched.
+        /// </summary>
+        public static bool Restart()
+        {
+            var current = instance;
+            if (current == null || string.IsNullOrEmpty(current.bootScenePath)) return false;
+            string path = current.bootScenePath;
+            Debug.Log("CAMPUS_CLIENT_RESTART scene=" + path);
+            if (current.TryGetComponent<DesktopServerLauncher>(out var launcher)) launcher.RetainServerForRestart();
+            current.StopAllCoroutines();
+            instance = null;
+            Destroy(current.gameObject);
+#if UNITY_EDITOR
+            UnityEditor.SceneManagement.EditorSceneManager.LoadSceneInPlayMode(
+                path, new LoadSceneParameters(LoadSceneMode.Single));
+#else
+            SceneManager.LoadScene(path, LoadSceneMode.Single);
+#endif
+            return true;
         }
 
         private IEnumerator Start()
@@ -55,8 +88,10 @@ namespace InhaExpress.Client.Presentation
             bool mobile = clientRole == ClientRole.Mobile_Passenger;
             ClientServerSettings.MobileMode = mobile && !useFixture;
 #if UNITY_STANDALONE
-            if (ClientServerSettings.MobileMode && Array.IndexOf(Environment.GetCommandLineArgs(), "-screen-width") < 0)
+            if (ClientServerSettings.MobileMode && !windowSized &&
+                Array.IndexOf(Environment.GetCommandLineArgs(), "-screen-width") < 0)
                 Screen.SetResolution(390, 844, FullScreenMode.Windowed);
+            windowSized = true;
 #endif
             var screen = ClientStartupScreen.Create(transform, mobile);
             screen.Show("시작 준비 중…", 5);
@@ -71,6 +106,12 @@ namespace InhaExpress.Client.Presentation
                 {
                     screen.Show(ServerLaunchHeading(launcher), launcher.IsLaunchingLocalServer ? 30 : 15);
                     yield return null;
+                }
+                // Each PC boot starts a fresh run, before the world and its vehicles connect.
+                if (launcher.Ready)
+                {
+                    screen.Show("서버 초기화 중…", 35);
+                    yield return ResetServerForBoot(launcher.serverUrl);
                 }
             }
 
@@ -105,44 +146,68 @@ namespace InhaExpress.Client.Presentation
             CloseStartup(screen);
         }
 
+        // New run with default policies (Greedy dispatch, A*) and the default shared time/weather.
+        // A failure is logged and boot continues with the server as it is.
+        private static IEnumerator ResetServerForBoot(string serverUrl)
+        {
+            using (var request = new UnityWebRequest(serverUrl.TrimEnd('/') + "/v1/demo/reset?defaults=true", "POST"))
+            {
+                request.uploadHandler = new UploadHandlerRaw(new byte[0]);
+                request.downloadHandler = new DownloadHandlerBuffer();
+                request.timeout = 10;
+                yield return request.SendWebRequest();
+                if (request.result == UnityWebRequest.Result.Success) Debug.Log("CAMPUS_BOOT_SERVER_RESET ok");
+                else Debug.LogWarning("CAMPUS_BOOT_SERVER_RESET failed: " + request.error + " " + request.downloadHandler?.text);
+            }
+        }
+
         private static string ServerLaunchHeading(DesktopServerLauncher launcher) =>
             launcher.IsLaunchingLocalServer ? "서버 실행 중…" : "실행 중인 서버 확인 중…";
 
         private IEnumerator WaitForServer(ClientStartupScreen screen, CampusServerMap map,
             DesktopServerLauncher launcher, bool mobile)
         {
-            string addressError = null;
-            screen.ConfigureConnection(map.serverUrl, address =>
-            {
-                if (mobile)
-                {
-                    try
-                    {
-                        map.ConnectToServer(address);
-                        addressError = null;
-                    }
-                    catch (ArgumentException error) { addressError = error.Message; }
-                }
-                else if (launcher != null) StartCoroutine(launcher.EnsureRunning());
-            });
+            // Mobile: find the PC server on the same Wi-Fi when there is no saved address or it stops answering.
+            var discovery = mobile ? new LanServerDiscovery() : null;
+            float nextSearchAt = 0;
+            bool searching = false;
+            // PC only: retry the local server. Mobile keeps searching by itself.
+            screen.ConfigureRetry(() => { if (launcher != null) StartCoroutine(launcher.EnsureRunning()); });
 
             while (map.LatestState == null || map.IsFetchingInitialState || !string.IsNullOrEmpty(map.LastError) ||
                 (launcher != null && !launcher.Ready))
             {
-                string error = addressError ?? map.LastError;
-                if (launcher != null && launcher.IsStarting)
+                bool waitingForServer = !string.IsNullOrEmpty(map.LastError);
+                if (discovery != null && !searching && waitingForServer && Time.unscaledTime >= nextSearchAt)
+                {
+                    searching = true;
+                    StartCoroutine(discovery.Search());
+                }
+                if (searching && !discovery.Running)
+                {
+                    // Read the result even when the search finished within a single frame.
+                    searching = false;
+                    nextSearchAt = Time.unscaledTime + 5f;
+                    if (discovery.FoundUrl != null)
+                    {
+                        Debug.Log("CAMPUS_LAN_DISCOVERY_FOUND url=" + discovery.FoundUrl + " probed=" + discovery.Probed);
+                        if (!string.IsNullOrEmpty(map.LastError))
+                        {
+                            try { map.ConnectToServer(discovery.FoundUrl); }
+                            catch (ArgumentException failure) { Debug.LogWarning("CAMPUS_LAN_DISCOVERY_REJECTED " + failure.Message); }
+                        }
+                    }
+                    else Debug.Log("CAMPUS_LAN_DISCOVERY_NOT_FOUND probed=" + discovery.Probed + "/" + discovery.Total);
+                }
+
+                if (mobile && waitingForServer)
+                    screen.Show("서버 찾는 중…", 65);
+                else if (launcher != null && launcher.IsStarting)
                     screen.Show(ServerLaunchHeading(launcher), 65);
                 else if (launcher != null && !launcher.Ready)
                     screen.Show("PC 서버 시작 확인", 65, launcher.Status, true);
-                else if (!string.IsNullOrEmpty(error))
-                {
-                    bool needsAddress = mobile && string.IsNullOrEmpty(map.serverUrl);
-                    string message = mobile
-                        ? addressError ?? (needsAddress ? "PC 관제 화면에 표시된 서버 주소를 입력하세요."
-                            : "PC에 연결할 수 없어요. 서버 주소와 실행 상태를 확인하세요.")
-                        : error;
-                    screen.Show(needsAddress ? "PC 서버 주소 입력" : "서버 연결 확인", 65, message, mobile || launcher != null);
-                }
+                else if (waitingForServer)
+                    screen.Show("서버 연결 확인", 65, map.LastError, launcher != null);
                 else if (map.IsFetchingInitialState)
                     screen.Show("첫 운행 상태 수신 중…", 85);
                 else

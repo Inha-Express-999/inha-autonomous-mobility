@@ -4,7 +4,7 @@ import math
 from uuid import uuid4
 
 from campus_sim.dispatch import has_capacity, FifoDispatch, GreedyDispatch, HungarianDispatch
-from campus_sim.domain import RequestStatus
+from campus_sim.domain import CommandAck, RequestStatus
 from campus_sim.battery import ChargeSession
 from campus_sim.unity_drive import AutoMission
 
@@ -164,6 +164,135 @@ class PhysicalDispatcher:
     def busy(self, vehicle_id):
         return any(j.vehicle_id==vehicle_id and not j.returned for j in self.jobs.values())
 
+    def needs_mission_stop(self, vehicle_id):
+        service = self.session.service
+        vehicle = self.session.physical.vehicles.get(vehicle_id)
+        if vehicle is None:
+            return False
+        for job in self.jobs.values():
+            if job.vehicle_id != vehicle_id or job.returned:
+                continue
+            request = service.requests.get(job.request_id)
+            if request and request.status == RequestStatus.CANCELLED and job.phase in {'TO_PICKUP', 'PICKUP_SERVICE', 'RETURN_PENDING'}:
+                return True
+            if job.mission_id != vehicle.mission_id:
+                return True
+        return False
+
+    def on_cancel(self, request_id):
+        job = self.jobs.get(request_id)
+        if job is not None and not job.returned and job.phase in {'TO_PICKUP', 'PICKUP_SERVICE'}:
+            job.last_tick = -1
+            job.dwell_s = 0.
+            self._step()
+
+    def select_nearest_dropoff(self, request):
+        service = self.session.service
+        physical = self.session.physical
+        if request.status != RequestStatus.IN_TRANSIT:
+            raise ValueError("request cannot alight early in its current state")
+        job = self.jobs.get(request.id)
+        if job is None or job.returned or job.phase != 'TO_DROPOFF':
+            raise ValueError("request has no active in-transit transport job")
+        live = physical.vehicles.get(job.vehicle_id)
+        if live is None or live.ego is None:
+            raise ValueError("Fresh Unity localization required")
+        origin = live.ego.model_copy(update=dict(speed_mps=0.))
+        home_node = service.home_nodes.get(job.vehicle_id)
+        best = None
+        for landmark in service.landmarks.values():
+            try:
+                stop = service._select_stop(landmark.id, request.service_needs.requires_step_free)
+            except ValueError:
+                continue
+            try:
+                plan = physical.preview_mission(job.vehicle_id, self._command(stop.id, job.vehicle_id), origin=origin)
+            except ValueError:
+                continue
+            points = plan.route_unity
+            if len(points) < 2:
+                continue
+            if service.stop_nodes.get(stop.id) != home_node:
+                a, b = points[-2:]
+                end_pose = origin.model_copy(update=dict(
+                    x=b[0], z=b[1], speed_mps=0., heading_rad=math.atan2(b[0] - a[0], b[1] - a[1])
+                ))
+                try:
+                    physical.preview_mission(job.vehicle_id, self._command(job.home_stop, job.vehicle_id), origin=end_pose)
+                except ValueError:
+                    continue
+            length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
+            turn_length = 0.
+            if plan.turn:
+                turn_length = sum(
+                    sum(math.hypot(b.x - a.x, b.z - a.z) for a, b in zip(arc, arc[1:]))
+                    for arc in plan.turn.controller.arcs
+                )
+            duration_s = (
+                length / min(40 / 3.6, plan.cruise_speed_mps)
+                + turn_length / .55
+                + (6. if plan.turn else 0.)
+                + (plan.route_crowd or {}).get('delay_s', 0.)
+            )
+            total_m = length + turn_length
+            rank = (
+                round(duration_s, 2),
+                round(total_m, 2),
+                0 if stop.id == request.dropoff_stop_id else 1,
+                landmark.id,
+            )
+            info = {
+                "request_id": request.id,
+                "landmark_id": landmark.id,
+                "landmark_name": landmark.name,
+                "stop_id": stop.id,
+                "distance_m": total_m,
+                "eta_s": duration_s,
+                "unchanged": stop.id == request.dropoff_stop_id,
+            }
+            if best is None or rank < best[0]:
+                best = (rank, info)
+        if best is None:
+            raise ValueError("no reachable safe dropoff stop")
+        return best[1]
+
+    def preview_early_dropoff(self, request_id, owner_id):
+        service = self.session.service
+        request = service.requests.get(request_id)
+        if request is None or request.owner_id != owner_id:
+            raise KeyError("request not found")
+        return self.select_nearest_dropoff(request)
+
+    def early_dropoff(self, request_id, command_id, owner_id):
+        service = self.session.service
+        cached = service.commands.get(command_id)
+        if cached is not None:
+            return cached
+        request = service.requests.get(request_id)
+        if request is None or request.owner_id != owner_id:
+            raise KeyError("request not found")
+        info = self.select_nearest_dropoff(request)
+        job = self.jobs[request.id]
+        request.dropoff_landmark_id = info["landmark_id"]
+        request.dropoff_stop_id = info["stop_id"]
+        request.early_dropoff = True
+        request.eta_s = info["eta_s"]
+        self.events.append(dict(
+            request_id=job.request_id,
+            vehicle_id=job.vehicle_id,
+            phase='EARLY_DROPOFF',
+            stop_id=info["stop_id"],
+            time_s=self.session.clock.read(),
+        ))
+        self.events[:] = self.events[-2000:]
+        if not info["unchanged"]:
+            job.mission_id = 'replan-required'
+            job.last_tick = -1
+            self._step()
+        ack = CommandAck(command_id=command_id, accepted=True, request=request)
+        service.commands[command_id] = ack
+        return ack
+
     def _command(self, stop, vehicle_id=None):
         live = self.session.physical.vehicles.get(vehicle_id)
         if live and live.ego and live.ego.schema_version >= 5:
@@ -261,6 +390,28 @@ class PhysicalDispatcher:
             ego=vehicle.ego
             if job.reason=='WAITING_FRESH_PHYSICS':
                 job.reason=''
+            if not s.clock.paused and request.status==RequestStatus.CANCELLED and job.phase in {'TO_PICKUP','PICKUP_SERVICE','RETURN_PENDING'}:
+                home=p.coordinates.to_unity(*service.graph.nodes[service.home_nodes[job.vehicle_id]])
+                if job.phase!='RETURNING' and vehicle.turn is None and math.dist((ego.x,ego.z),home)<=4. and abs(ego.speed_mps)<.05:
+                    p.park_at_home(job.vehicle_id)
+                    job.returned=True
+                    self._event(job,'READY')
+                    self.retry_at=0.
+                    continue
+                if job.phase in {'TO_PICKUP','PICKUP_SERVICE'}:
+                    job.dwell_s=0.
+                    self._event(job,'RETURN_PENDING')
+                    job.mission_id='replan-required'
+                if abs(ego.speed_mps)<=.2:
+                    self._start_leg(job,job.home_stop,'RETURNING')
+                continue
+            if not s.clock.paused and vehicle.status!='OFF_ROUTE' and vehicle.mission_id!=job.mission_id:
+                if abs(ego.speed_mps)<=.2:
+                    stop=(request.pickup_stop_id if job.phase in {'TO_PICKUP','PICKUP_SERVICE'} else
+                          request.dropoff_stop_id if job.phase in {'TO_DROPOFF','DROPOFF_SERVICE'} else job.home_stop)
+                    self._start_leg(job,stop,'TO_PICKUP' if job.phase=='PICKUP_SERVICE' else
+                                    'TO_DROPOFF' if job.phase=='DROPOFF_SERVICE' else job.phase)
+                continue
             if ego.tick==job.last_tick:
                 continue
             dt=0. if job.last_wall is None else max(0.,now-job.last_wall)
@@ -272,14 +423,6 @@ class PhysicalDispatcher:
                 job.reason=vehicle.reason
                 continue
             if s.clock.paused:
-                continue
-            # Reconnect replaces the physical owner and loses the old route.
-            # Resume the same leg from the new measured pose; never duplicate it.
-            if vehicle.mission_id!=job.mission_id:
-                stop=(request.pickup_stop_id if job.phase in {'TO_PICKUP','PICKUP_SERVICE'} else
-                      request.dropoff_stop_id if job.phase in {'TO_DROPOFF','DROPOFF_SERVICE'} else job.home_stop)
-                self._start_leg(job,stop,'TO_PICKUP' if job.phase=='PICKUP_SERVICE' else
-                                'TO_DROPOFF' if job.phase=='DROPOFF_SERVICE' else job.phase)
                 continue
             if vehicle.status!='ARRIVED' or abs(ego.speed_mps)>=.05:
                 job.dwell_s=0.
@@ -301,8 +444,15 @@ class PhysicalDispatcher:
                 job.dwell_s+=min(dt,.2)
                 if job.dwell_s>=self.alighting_s:
                     request.status=RequestStatus.COMPLETED; request.eta_s=None
-                    self._event(job,'RETURN_PENDING')
-                    self._start_leg(job,job.home_stop,'RETURNING')
+                    home=p.coordinates.to_unity(*service.graph.nodes[service.home_nodes[job.vehicle_id]])
+                    if vehicle.turn is None and math.dist((ego.x,ego.z),home)<=4. and abs(ego.speed_mps)<.05:
+                        p.park_at_home(job.vehicle_id)
+                        job.returned=True
+                        self._event(job,'READY')
+                        self.retry_at=0.
+                    else:
+                        self._event(job,'RETURN_PENDING')
+                        self._start_leg(job,job.home_stop,'RETURNING')
             elif job.phase=='RETURN_PENDING':
                 self._start_leg(job,job.home_stop,'RETURNING')
             elif job.phase=='RETURNING':

@@ -84,6 +84,7 @@ class RequestView(BaseModel):
     latest_arrival_s: float | None = None
     eta_s: float | None = None
     vehicle_id: str | None = None
+    early_dropoff: bool = False
     reason: ReasonCode = ReasonCode.UNKNOWN
 
 

@@ -32,6 +32,9 @@ namespace InhaExpress.Client.Simulation
                 // Initialize the waiting pose on the spawn frame, including prefab overrides.
                 int idle = Animator.StringToHash("Base Layer.Idle 1");
                 if (!walking && animator.HasState(0, idle)) animator.Play(idle, 0, 0);
+                // Walking from the spawn frame: no idle pose or idle→walk blend first.
+                int walk = Animator.StringToHash("Base Layer.Walking");
+                if (walking && animator.HasState(0, walk)) animator.Play(walk, 0, 0);
             }
             Vector3 direction = end - body.position;
             direction.y = 0;
@@ -67,9 +70,9 @@ namespace InhaExpress.Client.Simulation
             }
             body.MovePosition(position);
             if (Vector3.Distance(position, destination) > .05f) return;
+            // Reached the far verge: leave the scene at once (no standing pose).
             arrived = true;
-            foreach (var animator in GetComponentsInChildren<Animator>()) animator.SetBool("walk", false);
-            expires = Time.time + 2;
+            Destroy(gameObject);
         }
     }
 }

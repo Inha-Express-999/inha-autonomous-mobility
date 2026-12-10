@@ -200,7 +200,7 @@ namespace InhaExpress.Client.Tests
         }
 
         [UnityTest]
-        public IEnumerator MobileBootstrapWaitsForAddressAndOpensPassengerHudAfterLiveState()
+        public IEnumerator MobileBootstrapFindsServerAndOpensPassengerHudAfterLiveState()
         {
             if (Environment.GetEnvironmentVariable("CAMPUS_SIM_LIVE_TEST") != "1")
                 Assert.Ignore("Opt in with CAMPUS_SIM_LIVE_TEST=1 and install backend dependencies.");
@@ -217,30 +217,18 @@ namespace InhaExpress.Client.Tests
                 Assert.That(launcher.Ready, Is.True, launcher.Status);
 
                 yield return EditorSceneManager.LoadSceneAsyncInPlayMode(paths[0], new LoadSceneParameters(LoadSceneMode.Additive));
-                GameObject field = null;
+                // No address is saved or typed: the app finds the local server by itself.
+                GameObject startup = null;
                 double deadline = Time.realtimeSinceStartupAsDouble + 120;
-                while ((field = GameObject.Find("Startup Server Address")) == null &&
+                while ((startup = GameObject.Find("Inha Mobil Startup")) == null &&
                     Time.realtimeSinceStartupAsDouble < deadline) yield return null;
-                Assert.That(field, Is.Not.Null);
-                var startup = GameObject.Find("Inha Mobil Startup");
+                Assert.That(startup, Is.Not.Null);
                 var artwork = startup.GetComponentInChildren<RawImage>().texture;
                 Assert.That(artwork.name, Is.EqualTo("inha-mobil-startup-mobile"));
                 Assert.That(GameObject.Find("Startup Version").GetComponent<Text>().text, Is.EqualTo($"v{Application.version}"));
+                Assert.That(GameObject.Find("Startup Server Address"), Is.Null);
                 var startupPercentage = GameObject.Find("Startup Percentage").GetComponent<Text>();
-                Assert.That(startupPercentage.text, Is.EqualTo("65%"));
-                Assert.That(UnityEngine.Object.FindFirstObjectByType<WebClientHud>(), Is.Null);
-
-                var input = field.GetComponent<InputField>();
-                var connect = GameObject.Find("Startup Connect").GetComponent<Button>();
-                input.text = "http://0.0.0.0:8765";
-                connect.onClick.Invoke();
-                yield return null;
-                Assert.That(startup.activeInHierarchy, Is.True);
-                Assert.That(UnityEngine.Object.FindFirstObjectByType<WebClientHud>(), Is.Null);
-
-                input.text = launcher.serverUrl;
-                connect.onClick.Invoke();
-                deadline = Time.realtimeSinceStartupAsDouble + 20;
+                deadline = Time.realtimeSinceStartupAsDouble + 120;
                 bool sawInitialState = false;
                 bool sawComplete = false;
                 while (startup && startup.activeInHierarchy && Time.realtimeSinceStartupAsDouble < deadline)
