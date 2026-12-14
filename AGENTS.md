@@ -5,7 +5,7 @@
 **프로젝트명:** Inha Mobil
 
 **제목:** 실제 캠퍼스 지도 기반 승객·물류 통합 자율주행 운송 서비스 시뮬레이션  
-**문서:** v0.6.16.10 · 2026-12-14 · 요구사항/설계/구현/검증 통합본
+**문서:** v0.6.16.11 · 2026-12-14 · 요구사항/설계/구현/검증 통합본
 **대상:** 개발자와 AI 코딩 에이전트. 구현 완료 보고서가 아니다.
 
 Unity가 캠퍼스의 동적 Ground Truth·Physics·차량/보행자/장애물 실제 상태와 Raycast 기반 센서 관측을 생성하고, Python이 정밀지도·요청·배차·전역 경로·센서 관측 기반 지역 계획/안전 판단/제어를 수행한다. Unity PC 관제와 모바일 승객 클라이언트는 같은 서비스를 역할에 맞게 표시·입력한다. 핵심은 **혼잡·접근성·안전과 센서 기반 인지를 고려한 승객 이동과 배송**, 그리고 **Baseline 알고리즘과 개선 알고리즘의 정량 비교**다.
@@ -67,6 +67,11 @@ Unity가 캠퍼스의 동적 Ground Truth·Physics·차량/보행자/장애물 �
 상위 자리를 올리면 하위 자리는 모두 0으로 초기화한다. 예: 패치 `0.2.0.0→0.2.0.1`, 마이너 `0.2.0.1→0.2.1.0`, 메이저 `0.2.1.0→0.3.0.0`, 최초 최종 공개 `0.x.x.x→1.0.0.0`. 이후 메이저도 두 번째 자리를 올린다(`1.0.0.0→1.1.0.0`). 첫 자리를 일반 메이저 번호로 사용하지 않는다. 단순 데모·중간 발표·모바일 빌드 성공만으로 첫 자리를 올리지 않는다.
 
 **모든 커밋마다 프로젝트 버전을 반드시 증가시킨다.** 변경 범위가 패치 수준이어도 D를 최소 1 올리며, 기능/설계 변경이면 C 또는 B 등 적절한 자리를 올리고 하위 자리를 0으로 초기화한다. 같은 버전을 여러 커밋에 재사용하지 않는다. 커밋 직전에 루트 `VERSION`을 기준으로 Unity `bundleVersion`, Python package/API version, 현재 문서 및 `CHANGELOG.md`를 동기화하고, 커밋 제목에 `[vA.B.C.D]`를 포함한다. 해당 버전의 주석 있는 Git 태그 `vA.B.C.D`도 같은 커밋을 가리키도록 생성한다. 기존 태그는 이동·덮어쓰기하지 않고 다음 미사용 버전을 사용한다.
+
+> **버전 변경 시 필수 체크리스트(누락 시 PC 서버 즉시 종료 방지):**
+> 1. **버전 동기화 대상**: `VERSION`, `AGENTS.md` 머리말, `README.md`, `CHANGELOG.md`, `ProjectSettings/ProjectSettings.asset`(`bundleVersion`), `backend/pyproject.toml`, `backend/src/campus_sim/__init__.py`를 모두 동일 버전으로 맞춘다. `backend/src/campus_sim/api.py` 등은 `campus_sim.__version__`을 참조하며 버전을 하드코딩하지 않는다.
+> 2. **지도 manifest 재생성**: `maps/inha_osm_runtime/manifest.json`이 `VERSION`의 SHA-256 해시를 검증하므로, `VERSION` 수정 후 커밋 직전에 반드시 `.\.venv\Scripts\python.exe -m campus_sim.map_builder`(단, `PYTHONPATH=backend/src;.utmp/fifo-dijkstra-deps`)를 실행해 `manifest.json`을 함께 커밋한다.
+> 3. **기동 검증**: 커밋 전 로컬 서버(`campus_sim.desktop_server`)가 `map source hash mismatch` 없이 기동되고 `/v1/desktop/info`의 `project_version`이 `VERSION`과 일치하는지 확인한다. Windows PC 빌드본(`.exe`)을 배포·실행하는 경우 갱신된 `manifest.json`이 포함되도록 재빌드한다.
 
 모든 커밋은 작업 설명을 담은 **본문(description)** 을 포함한다. 본문에는 최소한 `무엇을 변경했는지`, `변경 이유`, `호환성/마이그레이션 영향`, `검증 명령과 결과`, `미검증 항목/한계`를 적는다. 해당 항목이 없으면 “없음” 또는 “실행하지 않음”으로 명시하고, 검증하지 않은 내용을 통과로 쓰지 않는다. 권장 형식:
 

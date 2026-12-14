@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 0.6.16.11 · 2026-12-14 · AGENTS.md 버전 동기화·map_builder 필수 체크리스트 명기
+
+- 작업(문서): `AGENTS.md`의 버전 규칙에 버전 동기화 대상 파일 목록, `campus_sim.map_builder` 실행(`manifest.json` `VERSION` 해시 동기화), 서버 `/v1/desktop/info` 기동 검증 체크리스트를 명시했다.
+- 작업(지도): `VERSION`(`0.6.16.11`)에 맞춰 `maps/inha_osm_runtime/manifest.json`을 `campus_sim.map_builder`로 재생성했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: `.\.venv\Scripts\python.exe -m campus_sim.map_builder` 실행, `campus_sim.desktop_server` 기동 및 `/v1/desktop/info`의 `"project_version":"0.6.16.11"` 확인.
+- 미검증/한계: Unity Editor/PC 실행 확인은 미실행.
+
 ## 0.6.16.10 · 2026-12-14 · FastAPI 서버 버전 하드코딩 제거 및 지도 manifest 동기화
 
 - 작업(서버): `backend/src/campus_sim/api.py`의 `FastAPI(..., version="0.6.15.0")` 하드코딩을 `campus_sim.__version__` 참조로 교체해 `/v1/desktop/info`와 `/openapi.json`이 항상 현재 버전(`0.6.16.10`)과 일치하도록 수정했다.
