@@ -31,6 +31,21 @@ from campus_sim.unity_drive import UnityDriveSession
 from campus_sim.physical_dispatch import PhysicalDispatcher
 
 
+class DisplayPedestrianPose(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    id: str = "pc_crossing"
+    x: float
+    y: float = 0.0
+    z: float
+    heading_deg: float = 0.0
+    walking: bool = True
+
+
+class DisplayPedestriansUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    pedestrians: list[DisplayPedestrianPose] = Field(default_factory=list, max_length=32)
+
+
 class DemoControl(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, strict=True)
     speed: float | None = Field(default=None, ge=1, le=300)
@@ -211,6 +226,7 @@ class DemoSession:
         self.crowd = CrowdPrior.from_service(self.service, self.root)
         self.crowd_routing = self.crowd.config.routing.enabled
         self.environment = EnvironmentClock(self.crowd.start_s, wall_clock)
+        self.display_pedestrians: list[dict] = []
         self.crowd.clock_source = self.environment.time_of_day_s
         self._attach_crowd_routing()
         if recovery_path is not None:
@@ -244,6 +260,12 @@ class DemoSession:
             self.environment.apply(update)
             self._sync_crowd_clock()
             return self.environment.snapshot()
+
+    def set_display_pedestrians(self, update: DisplayPedestriansUpdate):
+        """Presentation-only pedestrian poses for mobile display; never read by planning/LiDAR."""
+        with self.lock:
+            self.display_pedestrians = [item.model_dump() for item in update.pedestrians]
+            return {"pedestrians": list(self.display_pedestrians)}
 
     def _crowd_changed(self):
         # Cached physical feasibility estimates were planned with the old costs.
@@ -491,6 +513,7 @@ class DemoSession:
                 "dispatch": service.dispatch_algorithm,
                 "recovery": self.recovery_state(),
                 "environment": self.environment.snapshot(),
+                "display_pedestrians": list(self.display_pedestrians),
                 "physical_dispatch": service.dispatch_algorithm,
                 "physical_dispatch_diagnostics": dict(self.physical_dispatch.diagnostics),
                 "map_version": service.graph.map_version,
@@ -709,6 +732,7 @@ class DemoSession:
             self.physical = UnityDriveSession(self, unity_map(self.service)["geometry_hash"])
             self.physical_dispatch = PhysicalDispatcher(self)
             self.crowd = CrowdPrior.from_service(self.service, self.root)
+            self.display_pedestrians = []
             if defaults:
                 self.crowd_routing = self.crowd.config.routing.enabled
                 self.environment = EnvironmentClock(self.crowd.start_s, self.wall_clock)

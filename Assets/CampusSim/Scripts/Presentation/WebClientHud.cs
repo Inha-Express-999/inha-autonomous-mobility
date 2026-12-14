@@ -315,10 +315,14 @@ namespace InhaExpress.Client.Presentation
             }
             if (OperatorControls != null)
             {
+                int vehicleLayer = LayerMask.NameToLayer("Vehicle");
                 int colorIndex = 0;
                 foreach (var vehicle in OperatorControls.Vehicles)
                 {
                     if (vehicle.VehicleTransform == null) continue;
+                    if (vehicleLayer >= 0)
+                        foreach (var r in vehicle.VehicleTransform.GetComponentsInChildren<Renderer>(true))
+                            r.gameObject.layer = vehicleLayer;
                     if (mobile)
                     {
                         // Mobile does not drive vehicles: bodies stay kinematic and the models follow
@@ -2927,6 +2931,88 @@ namespace InhaExpress.Client.Presentation
             }
         }
 
+        private readonly Dictionary<string, GameObject> mobilePedestrianViews = new Dictionary<string, GameObject>();
+        private readonly Dictionary<string, (Vector3 pos, float yaw)> mobilePedestrianTargets = new Dictionary<string, (Vector3, float)>();
+        private float nextPedestrianSyncAt;
+        private bool syncingPedestrians, lastPedestrianActive;
+
+        private void SyncDisplayPedestrians()
+        {
+            if (mobile || map == null || string.IsNullOrEmpty(map.ServerUrl) || syncingPedestrians) return;
+            var pose = PedestrianScenarioActions.ReadActivePose?.Invoke();
+            bool active = pose.HasValue;
+            if (!active && !lastPedestrianActive) return;
+            if (active && Time.unscaledTime < nextPedestrianSyncAt) return;
+            lastPedestrianActive = active;
+            nextPedestrianSyncAt = Time.unscaledTime + 0.15f;
+            string json = active
+                ? string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "{{\"pedestrians\":[{{\"id\":\"pc_crossing\",\"x\":{0:F3},\"y\":{1:F3},\"z\":{2:F3},\"heading_deg\":{3:F2},\"walking\":true}}]}}",
+                    pose.Value.position.x, pose.Value.position.y, pose.Value.position.z, pose.Value.headingDeg)
+                : "{\"pedestrians\":[]}";
+            StartCoroutine(PostDisplayPedestrians(json));
+        }
+
+        private IEnumerator PostDisplayPedestrians(string json)
+        {
+            syncingPedestrians = true;
+            try
+            {
+                using var request = new UnityWebRequest(map.ServerUrl.TrimEnd('/') + "/v1/demo/display-pedestrians", "POST");
+                request.uploadHandler = new UploadHandlerRaw(System.Text.Encoding.UTF8.GetBytes(json));
+                request.downloadHandler = new DownloadHandlerBuffer();
+                request.SetRequestHeader("Content-Type", "application/json");
+                request.timeout = 2;
+                yield return request.SendWebRequest();
+            }
+            finally { syncingPedestrians = false; }
+        }
+
+        private void UpdateMobilePedestrians()
+        {
+            var entries = map?.LatestState?.display_pedestrians;
+            var seen = new HashSet<string>();
+            if (entries != null)
+            {
+                foreach (var entry in entries)
+                {
+                    if (entry == null || string.IsNullOrEmpty(entry.id)) continue;
+                    seen.Add(entry.id);
+                    var targetPos = new Vector3(entry.x, entry.y, entry.z);
+                    float ground = GroundHeight(targetPos);
+                    if (!float.IsNaN(ground)) targetPos.y = ground;
+                    mobilePedestrianTargets[entry.id] = (targetPos, entry.heading_deg);
+                    if (!mobilePedestrianViews.TryGetValue(entry.id, out var actor) || actor == null)
+                    {
+                        var prefab = Resources.Load<GameObject>("Pedestrians/CrossingVisual");
+                        if (prefab == null) continue;
+                        actor = Instantiate(prefab, targetPos, Quaternion.Euler(0, entry.heading_deg, 0));
+                        actor.name = "Mobile Display Pedestrian (" + entry.id + ")";
+                        foreach (var col in actor.GetComponentsInChildren<Collider>(true)) col.enabled = false;
+                        foreach (var anim in actor.GetComponentsInChildren<Animator>(true))
+                        {
+                            anim.applyRootMotion = false;
+                            anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                        }
+                        mobilePedestrianViews[entry.id] = actor;
+                    }
+                }
+            }
+            var toRemove = new List<string>();
+            foreach (var pair in mobilePedestrianViews)
+            {
+                if (!seen.Contains(pair.Key)) { if (pair.Value != null) Destroy(pair.Value); toRemove.Add(pair.Key); }
+                else if (pair.Value != null && mobilePedestrianTargets.TryGetValue(pair.Key, out var target))
+                {
+                    float t = 1f - Mathf.Exp(-10f * Time.unscaledDeltaTime);
+                    pair.Value.transform.SetPositionAndRotation(
+                        Vector3.Lerp(pair.Value.transform.position, target.pos, t),
+                        Quaternion.Slerp(pair.Value.transform.rotation, Quaternion.Euler(0, target.yaw, 0), t));
+                }
+            }
+            foreach (var id in toRemove) { mobilePedestrianViews.Remove(id); mobilePedestrianTargets.Remove(id); }
+        }
+
         private static void AddMobileSample(MobileVehicleView view, MobileSample sample)
         {
             var last = view.samples[view.samples.Count - 1];
@@ -2991,7 +3077,8 @@ namespace InhaExpress.Client.Presentation
 
         private void LateUpdate()
         {
-            if (mobile) { UpdateMobileVehicles(); TrackFocusedVehicle(); AnimateMobileSteps(); }
+            if (mobile) { UpdateMobileVehicles(); UpdateMobilePedestrians(); TrackFocusedVehicle(); AnimateMobileSteps(); }
+            else SyncDisplayPedestrians();
             if (worldCamera == null || safeRoot == null) return;
             // Map-projected overlays belong to the single overview camera only.
             bool overview = OperatorControls == null || !OperatorControls.IsFollowing && !OperatorControls.FleetView;

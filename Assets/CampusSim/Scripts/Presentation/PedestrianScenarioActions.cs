@@ -1,4 +1,5 @@
 using System;
+using UnityEngine;
 
 namespace InhaExpress.Client.Presentation
 {
@@ -13,5 +14,7 @@ namespace InhaExpress.Client.Presentation
         public static Func<bool> IsBusy;
         // Number of crossing actors actually placed in the scene (manual, retried or automatic).
         public static int SpawnSerial;
+        // Display-only pose of the currently active triggered pedestrian for mobile presentation sync.
+        public static Func<(Vector3 position, float headingDeg, bool walking)?> ReadActivePose;
     }
 }

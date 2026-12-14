@@ -67,6 +67,7 @@ public static class MobileClientBuild
             PlayerSettings.iOS.appleEnableAutomaticSigning = false;
             Build(path, BuildTarget.iOS);
             ConfigureIosPlist(Path.Combine(path, "Info.plist"), version, platformVersion);
+            DisableUserScriptSandboxing(Path.Combine(path, "Unity-iPhone.xcodeproj", "project.pbxproj"));
             WriteAppleBuildRecord(Path.Combine(path, "build-info.txt"), version, platformVersion, buildNumber);
             Debug.Log($"iOS LAN demo: project={version}, CFBundleShortVersionString={platformVersion}, " +
                 $"CFBundleVersion={buildNumber}, Unity={Application.unityVersion}. Sign Unity-iPhone in Xcode.");
@@ -106,7 +107,18 @@ public static class MobileClientBuild
             var domain = GetPlistDictionary(domains, subnet);
             SetPlistEntry(domain, "NSExceptionAllowsInsecureHTTPLoads", new XElement("true"));
         }
+        if (document.DocumentType != null && string.IsNullOrEmpty(document.DocumentType.InternalSubset))
+            document.DocumentType.InternalSubset = null;
         document.Save(path);
+    }
+
+    /// <summary>Allows Unity's il2cpp build phase to read/write its temp artifacts under Xcode 15+.</summary>
+    private static void DisableUserScriptSandboxing(string path)
+    {
+        if (!File.Exists(path)) return;
+        string content = File.ReadAllText(path);
+        string updated = content.Replace("ENABLE_USER_SCRIPT_SANDBOXING = YES;", "ENABLE_USER_SCRIPT_SANDBOXING = NO;");
+        if (updated != content) File.WriteAllText(path, updated);
     }
 
     private static XElement GetPlistDictionary(XElement dictionary, string name)

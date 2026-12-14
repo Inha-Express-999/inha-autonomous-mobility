@@ -47,6 +47,14 @@ namespace InhaExpress.Client.MapClient
             public Vehicle[] vehicles;
             public RecoveryState recovery;
             public EnvironmentState environment;
+            public DisplayPedestrian[] display_pedestrians;
+        }
+        /// <summary>Presentation-only triggered pedestrian pose synced from PC for mobile display.</summary>
+        [Serializable] public sealed class DisplayPedestrian
+        {
+            public string id;
+            public float x, y, z, heading_deg;
+            public bool walking;
         }
         /// <summary>Server-owned shared time of day, its speed and weather (PC and mobile COZY follow it).</summary>
         [Serializable] public sealed class EnvironmentState

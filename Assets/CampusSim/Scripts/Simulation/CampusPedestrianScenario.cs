@@ -28,6 +28,12 @@ namespace InhaExpress.Client.Simulation
                 active == null ? "" :
                 active.Actor == null ? "횡단 완료 · 차량 안전 확인 후 재출발" :
                 "보행자 횡단 중 · 차량 안전 확인";
+            PedestrianScenarioActions.ReadActivePose = () =>
+            {
+                if (active == null || active.Actor == null) return null;
+                var t = active.Actor.transform;
+                return (t.position, t.eulerAngles.y, true);
+            };
         }
 
         private static string Spawn(IOperatorVehicle vehicle)

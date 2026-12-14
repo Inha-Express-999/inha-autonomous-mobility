@@ -15,7 +15,7 @@ from campus_sim.domain import CommandAck, CreateRequest, Landmark, RequestView
 from campus_sim.environment import EnvironmentUpdate
 from campus_sim.service import MobilityService
 from campus_sim.unity_map import unity_map
-from campus_sim.web_demo import CrowdTime, DemoControl, DemoPlan, DemoScenario, DemoSession
+from campus_sim.web_demo import CrowdTime, DemoControl, DemoPlan, DemoScenario, DemoSession, DisplayPedestriansUpdate
 from campus_sim.unity_drive import AutoMission, EgoObservation, DriveCommand
 from pydantic import ValidationError, BaseModel, Field
 
@@ -99,6 +99,10 @@ def create_app(service: MobilityService | None = None) -> FastAPI:
             return demo().set_environment(command)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.post("/v1/demo/display-pedestrians")
+    def demo_set_display_pedestrians(command: DisplayPedestriansUpdate):
+        return demo().set_display_pedestrians(command)
 
     @app.get("/v1/demo/unity-roads")
     def demo_unity_roads():

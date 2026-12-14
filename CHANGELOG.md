@@ -1,5 +1,14 @@
 # 변경 이력
 
+## 0.6.16.0 · 2026-12-14 · iOS 빌드·아이콘 수정, 모바일 화질, 차량 실루엣, 보행자 동기화
+
+- 작업(iOS·빌드): `MobileClientBuild`에서 Xcode 내보내기 시 `ENABLE_USER_SCRIPT_SANDBOXING = NO`를 자동 적용하고 `Info.plist` 저장 시 `<!DOCTYPE ...>`의 빈 `[]`를 제거했다. 앱 아이콘(`rail_icon.png`)의 투명 모서리를 제거한 `1024×1024` 불투명 RGB PNG로 교체하고 비압축으로 설정했다.
+- 작업(렌더링·URP): `Mobile_RPAsset` 및 `QualitySettings`의 모바일 렌더 스케일을 `1.0`, MSAA를 `4x`, 주 조명 그림자 해상도를 `2048`·거리를 `150`으로 상향했다. `Vehicle` 레이어와 `VehicleOccludedSilhouette.mat`을 추가하고 `Mobile_Renderer`·`PC_Renderer`에 `RenderObjects` Feature(`Depth Test = Greater`)를 연결해 가려진 차량을 파란색 실루엣으로 표시한다.
+- 작업(서버·모바일): 표시 전용 `POST /v1/demo/display-pedestrians` 및 `/v1/demo/state`의 `display_pedestrians` 필드를 추가해 PC에서 트리거된 횡단 보행자 포즈를 모바일에 표시 전용(`CrossingVisual`)으로 동기화한다(계획/안전/LiDAR 비연결).
+- 호환성/마이그레이션: 통신·물리 프로토콜·설정 스키마 변경 없음. `/v1/demo/state` 응답에 선택 필드 `display_pedestrians`를 추가했다.
+- 검증: `python3 -m py_compile backend/src/campus_sim/api.py backend/src/campus_sim/web_demo.py` 통과, `sips`로 `rail_icon.png` `1024×1024`·`hasAlpha: no` 확인, `plutil -lint`로 `.utmp/apple-demo/iOS/Info.plist` `OK` 확인.
+- 미검증/한계: Unity Editor 실행 중(잠금 파일 존재)으로 `pytest`, Unity C# 컴파일, PC/iOS 재빌드 및 실기기 동작은 실행·검증하지 않았다.
+
 ## 0.6.15.0 · 2026-12-11 · 앱 재시작·서버 공유 환경 시계·모바일 서버 자동 검색·승객 표시
 
 - 작업(PC·모바일): 설정 '기타'에 재시작 버튼을 추가했다. 확인 후 Bootstrap 씬부터 다시 불러와 로딩 화면이 처음부터 진행된다. PC가 직접 띄운 로컬 서버는 끄지 않고 다음 Bootstrap이 넘겨받으며, 부팅 절차대로 새 운행으로 초기화된다. Windows 모바일 미리보기 창 크기는 앱 실행 때 한 번만 정해 재시작해도 크기·위치가 유지된다. 종료·재시작 확인 창은 하나의 대화상자를 함께 쓴다.
