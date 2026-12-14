@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 0.6.16.2 · 2026-12-14 · iOS 모바일 메모리 상한(OOM) 완화
+
+- 작업(렌더링·품질): iOS 실행 95% 지점의 `EXC_RESOURCE (high watermark memory limit exceeded)`를 완화하기 위해 `Mobile_RPAsset`에서 `m_SupportsHDR: 0`, `m_RequireOpaqueTexture: 0`, `m_MSAA: 2`, `m_RenderScale: 0.9`, `m_MainLightShadowmapResolution: 1024`, `m_ShadowDistance: 120`으로 조정했다.
+- 작업(렌더러·스트리밍): `Mobile_Renderer`의 `StylizedWaterRenderFeature` `maxResolution`을 `4096 → 1024`로 낮추고, `QualitySettings` 모바일 프로필에 `antiAliasing: 2`, `streamingMipmapsActive: 1`(예산 256MB)을 적용했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: 설정 YAML 변경 확인.
+- 미검증/한계: iOS 재내보내기 및 실기기 메모리 측정은 미실행.
+
 ## 0.6.16.1 · 2026-12-14 · WebClientHud 컴파일 오류 수정
 
 - 작업(Unity): `WebClientHud.cs`의 `map.ServerUrl` 참조 두 곳을 `CampusServerMap.serverUrl`로 수정해 `CS1061` 컴파일 오류를 해결했다.
