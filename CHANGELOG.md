@@ -1,5 +1,12 @@
 # 변경 이력
 
+## 0.6.16.15 · 2026-12-14 · IL2CPP 빌드 시 루트 VERSION 헤더 충돌 방어 훅 확장
+
+- 작업(Unity Editor): `Assets/CampusSim/Editor/Il2CppVersionHeaderGuard.cs`에 `IPreprocessBuildWithReport` / `IPostprocessBuildWithReport` 기반 `BuildHook`과 `EditorApplication.update` 종료 감시(`RestoreWhenBuildEnds`)를 추가했다. Unity 6 Build Profiles나 직접 `BuildPipeline.BuildPlayer` 호출 등 `BuildPlayerWindow.RegisterBuildPlayerHandler`를 거치지 않는 IL2CPP 빌드에서도 시작 시 루트 `VERSION`을 임시 이동해 Android NDK `<version>` 헤더 섀도잉을 방지하고, 성공·실패·취소 여부와 무관하게 빌드 종료 즉시 `VERSION`을 복원한다.
+- 호환성/마이그레이션: 통신·물리 프로토콜·설정 스키마 변경 없음. `VERSION`(`0.6.16.15`)에 맞춰 `maps/inha_osm_runtime/manifest.json`을 재생성했다.
+- 검증: `.\.venv\Scripts\python.exe -m campus_sim.map_builder`로 `maps/inha_osm_runtime/manifest.json` 재생성 통과 및 `campus_sim.desktop_server`(`/v1/desktop/info`) 기동 확인(`project_version: "0.6.16.15"`).
+- 미검증/한계: 실행 중인 Unity Editor에서의 실제 Android IL2CPP 재빌드 확인은 사용자 에디터 환경에 위임(미실행).
+
 ## 0.6.16.14 · 2026-12-14 · 모바일 맵 핀 태그 하단 배치·리더 라인 복원 및 허브 이름 태그 제거
 
 - 작업(Unity): `Assets/CampusSim/Scripts/Presentation/WebClientHud.cs`에서 모바일 맵 핀의 리더 라인(`pin.leader`) 표시 및 길이/회전 계산을 복원하고, 모바일 차량 태그의 기본 방향/fallback을 하단 우선(`Vector2.down`)으로 조정하며 중심을 `-10px` 아래로 이동했다. 모바일 전역 뷰에서 표시되던 허브 이름 태그(`mobileHubOverview`)를 제거해 모바일에서는 차량 태그만 표시되도록 정리했다.

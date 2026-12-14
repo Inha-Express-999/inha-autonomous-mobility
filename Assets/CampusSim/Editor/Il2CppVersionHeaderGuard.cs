@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using UnityEditor;
 using UnityEditor.Build;
+using UnityEditor.Build.Reporting;
 using UnityEngine;
 
 /// <summary>
@@ -17,11 +18,13 @@ public static class Il2CppVersionHeaderGuard
 {
     private const string VersionPath = "VERSION";
     private const string HiddenPath = "VERSION.il2cpp-build-hidden";
+    private static IDisposable hookScope;
 
     static Il2CppVersionHeaderGuard()
     {
         Restore();
-        // Covers the Build / Build Profiles window. Scripted builds call HideFor() themselves.
+        // Covers the legacy Build Settings window. Unity 6 Build Profiles and direct
+        // BuildPipeline.BuildPlayer calls are covered by BuildHook below.
         BuildPlayerWindow.RegisterBuildPlayerHandler(options =>
         {
             using (HideFor(options.target)) BuildPlayerWindow.DefaultBuildMethods.BuildPlayer(options);
@@ -48,6 +51,39 @@ public static class Il2CppVersionHeaderGuard
             return;
         }
         File.Move(HiddenPath, VersionPath);
+    }
+
+    private static void DisposeHookScope()
+    {
+        hookScope?.Dispose();
+        hookScope = null;
+    }
+
+    private static void RestoreWhenBuildEnds()
+    {
+        if (BuildPipeline.isBuildingPlayer) return;
+        EditorApplication.update -= RestoreWhenBuildEnds;
+        DisposeHookScope();
+    }
+
+    private sealed class BuildHook : IPreprocessBuildWithReport, IPostprocessBuildWithReport
+    {
+        public int callbackOrder => int.MaxValue;
+
+        public void OnPreprocessBuild(BuildReport report)
+        {
+            DisposeHookScope();
+            hookScope = HideFor(report.summary.platform);
+            // IPostprocessBuildWithReport is not invoked when a build fails or is cancelled.
+            EditorApplication.update -= RestoreWhenBuildEnds;
+            EditorApplication.update += RestoreWhenBuildEnds;
+        }
+
+        public void OnPostprocessBuild(BuildReport report)
+        {
+            EditorApplication.update -= RestoreWhenBuildEnds;
+            DisposeHookScope();
+        }
     }
 
     private sealed class Scope : IDisposable
