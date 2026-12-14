@@ -3443,19 +3443,18 @@ namespace InhaExpress.Client.Presentation
                 var anchor = view.position + Vector2.Scale(new Vector2(point.x, point.y), view.size);
                 pin.root.anchorMin = pin.root.anchorMax = anchor;
                 var origin = Vector2.Scale(anchor, size);
-                bool mobileHubOverview = mobile && pin.vehicleId == null && focusVehicleId == null;
-                bool showLabel = !inset && (pin.vehicleId != null || mobileHubOverview || (!mobile && (pin.hovered || selectedHub == pin)));
+                bool showLabel = !inset && (pin.vehicleId != null || (!mobile && (pin.hovered || selectedHub == pin)));
                 pin.label.gameObject.SetActive(showLabel);
-                pin.leader.gameObject.SetActive(showLabel && !mobile);
+                pin.leader.gameObject.SetActive(showLabel);
                 if (!showLabel) continue;
                 var labelSize = pin.label.rect.size;
                 Rect candidate = default;
                 if (mobile && pin.vehicleId != null)
                 {
-                    // Place mobile vehicle pill behind/beside the vehicle so it never covers the planned route ahead.
+                    // Place mobile vehicle pill behind/beside the vehicle, nudged slightly downward.
                     var ahead = projectionCamera.WorldToViewportPoint(position + pin.target.forward * 5f);
                     var fwdScreen = Vector2.Scale(new Vector2(ahead.x - point.x, ahead.y - point.y), Vector2.Scale(view.size, size));
-                    var back = fwdScreen.sqrMagnitude > 1f ? -fwdScreen.normalized : Vector2.up;
+                    var back = fwdScreen.sqrMagnitude > 1f ? -fwdScreen.normalized : Vector2.down;
                     var side = new Vector2(-back.y, back.x);
                     for (int attempt = 0; attempt < 7; attempt++)
                     {
@@ -3466,28 +3465,14 @@ namespace InhaExpress.Client.Presentation
                             2 => (back - side).normalized,
                             3 => side,
                             4 => -side,
-                            5 => Vector2.up,
-                            _ => Vector2.down,
+                            5 => Vector2.down,
+                            _ => Vector2.up,
                         };
                         float clearance = 22f + Mathf.Abs(dir.x) * labelSize.x * .5f + Mathf.Abs(dir.y) * labelSize.y * .5f;
-                        var center = origin + dir * clearance;
+                        var center = origin + dir * clearance + new Vector2(0f, -10f);
                         candidate = new Rect(
                             Mathf.Clamp(center.x - labelSize.x * .5f, bounds.xMin, bounds.xMax - labelSize.x),
                             Mathf.Clamp(center.y - labelSize.y * .5f, bounds.yMin, bounds.yMax - labelSize.y),
-                            labelSize.x, labelSize.y);
-                        bool overlap = false;
-                        foreach (var used in placedLabels) if (used.Overlaps(candidate)) { overlap = true; break; }
-                        if (!overlap) break;
-                    }
-                }
-                else if (mobileHubOverview)
-                {
-                    for (int attempt = 0; attempt < 4; attempt++)
-                    {
-                        float dy = attempt switch { 0 => 10f, 1 => -labelSize.y - 10f, 2 => 34f, _ => -labelSize.y - 34f };
-                        candidate = new Rect(
-                            Mathf.Clamp(origin.x - labelSize.x * .5f, bounds.xMin, bounds.xMax - labelSize.x),
-                            Mathf.Clamp(origin.y + dy, bounds.yMin, bounds.yMax - labelSize.y),
                             labelSize.x, labelSize.y);
                         bool overlap = false;
                         foreach (var used in placedLabels) if (used.Overlaps(candidate)) { overlap = true; break; }
@@ -3511,12 +3496,9 @@ namespace InhaExpress.Client.Presentation
                 }
                 pin.label.anchoredPosition = candidate.position - origin;
                 placedLabels.Add(new Rect(candidate.x - 3, candidate.y - 3, candidate.width + 6, candidate.height + 6));
-                if (!mobile)
-                {
-                    var end = new Vector2(Mathf.Clamp(origin.x, candidate.xMin, candidate.xMax), Mathf.Clamp(origin.y, candidate.yMin, candidate.yMax)) - origin;
-                    pin.leader.sizeDelta = new Vector2(end.magnitude, 1.5f);
-                    pin.leader.localRotation = Quaternion.Euler(0, 0, Mathf.Atan2(end.y, end.x) * Mathf.Rad2Deg);
-                }
+                var end = new Vector2(Mathf.Clamp(origin.x, candidate.xMin, candidate.xMax), Mathf.Clamp(origin.y, candidate.yMin, candidate.yMax)) - origin;
+                pin.leader.sizeDelta = new Vector2(end.magnitude, 1.5f);
+                pin.leader.localRotation = Quaternion.Euler(0, 0, Mathf.Atan2(end.y, end.x) * Mathf.Rad2Deg);
             }
         }
 

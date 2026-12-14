@@ -1,5 +1,12 @@
 # 변경 이력
 
+## 0.6.16.14 · 2026-12-14 · 모바일 맵 핀 태그 하단 배치·리더 라인 복원 및 허브 이름 태그 제거
+
+- 작업(Unity): `Assets/CampusSim/Scripts/Presentation/WebClientHud.cs`에서 모바일 맵 핀의 리더 라인(`pin.leader`) 표시 및 길이/회전 계산을 복원하고, 모바일 차량 태그의 기본 방향/fallback을 하단 우선(`Vector2.down`)으로 조정하며 중심을 `-10px` 아래로 이동했다. 모바일 전역 뷰에서 표시되던 허브 이름 태그(`mobileHubOverview`)를 제거해 모바일에서는 차량 태그만 표시되도록 정리했다.
+- 호환성/마이그레이션: 통신·물리 프로토콜·설정 스키마 변경 없음. `VERSION`(`0.6.16.14`)에 맞춰 `maps/inha_osm_runtime/manifest.json`의 `build_project_version`과 `sources.project_version.sha256`을 동기화했다.
+- 검증: `git diff` 및 `maps/inha_osm_runtime/manifest.json` 전체 24개 해시 일치 검증 통과.
+- 미검증/한계: 이 환경에 `dotnet`/Unity batchmode 빌드 도구가 없어 Unity C# 컴파일 및 모바일 실기기 화면 확인은 미실행.
+
 ## 0.6.16.13 · 2026-12-14 · V03 주차장 출구 등 완만한 각도 차선 오프셋 급꺾임(Z자) 수정
 
 - 작업(서버): `backend/src/campus_sim/lanes.py`의 `lane_path()`에서 차선 오프셋이 바뀌는(`abs(offset1 - offset2) >= 0.01`) 완만한 각도(`abs(turn) < 45°`) 연결부에 오프셋 차이에 비례하는 전환 거리(`sqrt(3 * offset_delta * preferred_radius)`)를 `preferred` 하한으로 적용하고 `shift_dominated` 구간에서 `lane_radius` 기반 베지어 핸들을 사용하도록 수정했다. `1098539016:9` → `1098539014:0`(V03 주차장 출구)에서 9cm 안에 1.75m가 직각에 가깝게 Z자로 꺾이던 현상을 약 8m의 완만한 합류 곡선(최소 회전 반경 `6.46m`)으로 해소했다.
