@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 0.6.16.3 · 2026-12-14 · iOS 텍스처 메모리 절감(절반 밉맵·MSAA 해제·물 하이트패스 비활성)
+
+- 작업(품질·메모리): `sharedassets2.assets`(1.1 GB) 기반 iOS OOM(3376 MB 초과)을 해소하기 위해 `QualitySettings` 모바일 프로필에 `globalTextureMipmapLimit: 1`(텍스처 메모리 약 75% 절감), `antiAliasing: 0`, `shadowCascades: 1`, `shadowDistance: 50`, `streamingMipmapsMemoryBudget: 128`을 적용했다.
+- 작업(URP): `Mobile_RPAsset`에서 `m_MSAA: 1`, `m_RenderScale: 1`(MSAA 없이 네이티브 해상도 유지), `m_ShadowDistance: 50`, `m_ShadowCascadeCount: 1`로 조정하고, `Mobile_Renderer`의 `StylizedWaterRenderFeature` `heightPrePassSettings`를 비활성화(`enable: 0`, `maxResolution: 512`)했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: 설정 YAML diff 확인.
+- 미검증/한계: iOS 재내보내기 및 실기기 메모리 측정은 미실행.
+
 ## 0.6.16.2 · 2026-12-14 · iOS 모바일 메모리 상한(OOM) 완화
 
 - 작업(렌더링·품질): iOS 실행 95% 지점의 `EXC_RESOURCE (high watermark memory limit exceeded)`를 완화하기 위해 `Mobile_RPAsset`에서 `m_SupportsHDR: 0`, `m_RequireOpaqueTexture: 0`, `m_MSAA: 2`, `m_RenderScale: 0.9`, `m_MainLightShadowmapResolution: 1024`, `m_ShadowDistance: 120`으로 조정했다.
