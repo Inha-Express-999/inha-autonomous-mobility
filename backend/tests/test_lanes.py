@@ -94,6 +94,25 @@ def test_short_corners_and_uturns_are_rejected():
         lane_path([([(0, 0), (0, 20)], 1.75), ([(0, 20), (0, 0)], 1.75)], 2.25)
 
 
+def test_gentle_turn_offset_transition_stays_within_turn_radius():
+    # V03 parking exit pattern: +4.8 deg bend with 1.75 m -> 0.0 m lane offset change.
+    angle = math.radians(4.8)
+    second_end = (20 + 20 * math.cos(angle), 20 * math.sin(angle))
+    path = lane_path([([(0, 0), (20, 0)], 1.75), ([(20, 0), second_end], 0.0)], 2.25)
+    maximum = 0.0
+    for a, b, c in zip(path, path[1:], path[2:]):
+        denominator = math.dist(a, b) * math.dist(b, c) * math.dist(a, c)
+        if denominator > 1e-6:
+            cross = abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+            maximum = max(maximum, 2 * cross / denominator)
+    assert maximum <= 1 / 2.25
+    # Short adjacent segment must still remain feasible instead of raising ValueError.
+    short_angle = math.radians(22.9)
+    short_end = (20 + 4.6 * math.cos(short_angle), 4.6 * math.sin(short_angle))
+    short_path = lane_path([([(0, 0), (20, 0)], 1.75), ([(20, 0), short_end], 0.0)], 2.25)
+    assert len(short_path) > 10
+
+
 def test_authored_width_hash_and_lane_goal_are_explicit_and_legacy_protocol_is_preserved():
     session = DemoSession()
     profile = session.physical.lanes.by_edge[("osm:4741759508", "split:481241692:0:0:0.389486496264", "481241692:0:0:1:r")]

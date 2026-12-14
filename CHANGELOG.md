@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 0.6.16.13 · 2026-12-14 · V03 주차장 출구 등 완만한 각도 차선 오프셋 급꺾임(Z자) 수정
+
+- 작업(서버): `backend/src/campus_sim/lanes.py`의 `lane_path()`에서 차선 오프셋이 바뀌는(`abs(offset1 - offset2) >= 0.01`) 완만한 각도(`abs(turn) < 45°`) 연결부에 오프셋 차이에 비례하는 전환 거리(`sqrt(3 * offset_delta * preferred_radius)`)를 `preferred` 하한으로 적용하고 `shift_dominated` 구간에서 `lane_radius` 기반 베지어 핸들을 사용하도록 수정했다. `1098539016:9` → `1098539014:0`(V03 주차장 출구)에서 9cm 안에 1.75m가 직각에 가깝게 Z자로 꺾이던 현상을 약 8m의 완만한 합류 곡선(최소 회전 반경 `6.46m`)으로 해소했다.
+- 작업(테스트): `backend/tests/test_lanes.py`에 `test_gentle_turn_offset_transition_stays_within_turn_radius` 회귀 테스트를 추가했다.
+- 호환성/마이그레이션: 통신·물리 프로토콜·`lane_profiles.json` 해시 변경 없음. `VERSION`(`0.6.16.13`)에 맞춰 `maps/inha_osm_runtime/manifest.json`의 `build_project_version`과 `sources.project_version.sha256`을 동기화했다.
+- 검증: `python3 -m compileall -q backend/src/campus_sim backend/tests` 통과, V03→5호관 `lane_path` 15° 초과 급꺾임 0건(최소 회전 반경 `6.46m`) 및 신규 `lane_path` 단위 assertion 통과.
+- 미검증/한계: 이 환경의 시스템 `python3`에 `pytest`/`pydantic`/`pyproj` 가상환경이 없어 전체 `pytest` 스위트 및 `desktop_server` 실기동·Unity Editor 재실행은 미실행.
+
 ## 0.6.16.12 · 2026-12-14 · 모바일 경로선 뷰포트 정렬 수정 및 자동 복귀 5초 변경
 
 - 작업(Unity): `WebClientHud.LateUpdate()`에서 모바일 `routeLayer` 앵커를 `worldCamera.rect` 기준 `(view.x, view.y)~(view.xMax, view.yMax)`로 직접 적용해 경로선이 전체 화면으로 어긋나던 문제를 수정했다. 모바일 경로선 색상을 배정 차량(`V01`/`V02`/`V03`) 색상에 맞추고, 지도 조작 후 자동 복귀 시간(`MobileMapReturnSeconds`)을 `10s → 5s`로 변경했다.

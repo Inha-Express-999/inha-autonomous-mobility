@@ -232,9 +232,14 @@ def lane_path(parts, minimum_radius):
         signed = offset if turn < 0 else -offset
         preferred_radius = max(3., minimum_radius * 1.25, max(offset1, offset2) + 1)
         lane_floor = minimum_radius * 1.05  # Simulation tuning margin on capability.
+        turn_preferred = (preferred_radius + signed) * math.tan(abs(turn) / 2)
+        offset_delta = abs(offset1 - offset2)
+        shift_preferred = (math.sqrt(3. * offset_delta * preferred_radius)
+                           if offset_delta >= .01 and abs(turn) < math.radians(45) else 0.)
         junctions.append(dict(turn=turn, offset=signed,
-                              preferred=(preferred_radius + signed) * math.tan(abs(turn) / 2),
-                              minimum=min(lane_floor, preferred_radius + signed) * math.tan(abs(turn) / 2)))
+                              preferred=max(turn_preferred, shift_preferred),
+                              minimum=min(lane_floor, preferred_radius + signed) * math.tan(abs(turn) / 2),
+                              shift_dominated=shift_preferred > turn_preferred))
 
     def free_end(junction_index):
         # Interior collinear vertex: no connector there in any route.
@@ -269,7 +274,7 @@ def lane_path(parts, minimum_radius):
         turn = junction["turn"]
         if abs(turn) < .035:
             handle = 8. / 3
-        elif trim >= junction["preferred"] - 1e-9:
+        elif not junction.get("shift_dominated") and trim >= junction["preferred"] - 1e-9:
             radius = trim / math.tan(abs(turn) / 2) - junction["offset"]
             handle = 4 / 3 * radius * math.tan(abs(turn) / 4)  # Unchanged preferred shape.
         else:
