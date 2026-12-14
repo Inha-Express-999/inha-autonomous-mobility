@@ -2716,8 +2716,11 @@ namespace InhaExpress.Client.Presentation
                     (entry.phase == "TO_PICKUP" || entry.phase == "TO_DROPOFF" || entry.phase == "RETURNING") && !control.IsDriving)
                     phase = "제동 대기";
                 // Mobile: no other vehicle's status, just which one is the passenger's.
+                bool focusedMobile = mobile && pin.vehicleId == focusVehicleId;
                 pin.caption.text = !mobile ? pin.vehicleId + " · " + phase :
-                    pin.vehicleId == focusVehicleId ? pin.vehicleId + " 내 차량" : pin.vehicleId;
+                    focusedMobile ? pin.vehicleId + " 내 차량" : pin.vehicleId;
+                if (mobile && pin.label != null)
+                    pin.label.sizeDelta = new Vector2(focusedMobile ? 96 : 54, focusedMobile ? 24 : 22);
             }
             if (requestSubmit != null)
             {
@@ -2842,11 +2845,13 @@ namespace InhaExpress.Client.Presentation
         {
             var pin = new MapPin { target = target, vehicleId = vehicleId };
             pin.root = FixtureUiFactory.Rect(safeRoot, "Map Pin " + (vehicleId ?? title), Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
-            var dot = FixtureUiFactory.Rect(pin.root, "Position", Vector2.zero, Vector2.zero, new Vector2(-6, -6), new Vector2(6, 6));
+            bool vehicle = vehicleId != null;
+            var dotSize = mobile && !vehicle ? 5f : 6f;
+            var dot = FixtureUiFactory.Rect(pin.root, "Position", Vector2.zero, Vector2.zero, new Vector2(-dotSize, -dotSize), new Vector2(dotSize, dotSize));
             pin.dot = dot;
             // Mobile shows the vehicle model itself; the dot would cover it.
-            if (mobile && vehicleId != null) dot.gameObject.SetActive(false);
-            var pointImage = Surface(dot, color);
+            if (mobile && vehicle) dot.gameObject.SetActive(false);
+            var pointImage = Surface(dot, mobile && !vehicle ? FixtureUiPalette.Blue : color);
             if (pointSprite == null)
             {
                 var texture = new Texture2D(24, 24, TextureFormat.RGBA32, false);
@@ -2858,24 +2863,68 @@ namespace InhaExpress.Client.Presentation
                 pointSprite = Sprite.Create(texture, new Rect(0, 0, 24, 24), Vector2.one * .5f);
             }
             pointImage.sprite = pointSprite; pointImage.type = Image.Type.Simple;
-            var outline = dot.gameObject.AddComponent<Outline>(); outline.effectColor = Color.white; outline.effectDistance = new Vector2(2, -2);
+            var outline = dot.gameObject.AddComponent<Outline>(); outline.effectColor = Color.white; outline.effectDistance = mobile && !vehicle ? new Vector2(1.5f, -1.5f) : new Vector2(2, -2);
+            if (mobile && !vehicle)
+            {
+                var dotShadow = dot.gameObject.AddComponent<Shadow>();
+                dotShadow.effectColor = new Color(.06f, .14f, .25f, .24f);
+                dotShadow.effectDistance = new Vector2(0, -1.5f);
+            }
             pin.leader = FixtureUiFactory.Rect(pin.root, "Leader", Vector2.zero, Vector2.zero, Vector2.zero, Vector2.zero);
             Surface(pin.leader, color, false);
             pin.leader.pivot = new Vector2(0, .5f);
-            bool vehicle = vehicleId != null;
             var caption = vehicle ? title : title.Replace("운동장 서쪽 비룡주차장", "운동장").Replace(" 허브", "");
-            float width = vehicle ? (mobile ? 100 : 132) : Mathf.Clamp(caption.Length * 12 + 30, 72, 190);
-            pin.label = FixtureUiFactory.Rect(pin.root, "Badge", Vector2.zero, Vector2.zero, Vector2.zero, new Vector2(width, mobile ? 24 : 28));
-            pin.label.pivot = Vector2.zero;
-            var background = Surface(pin.label, vehicle ? color : Color.white);
-            var shadow = pin.label.gameObject.AddComponent<Shadow>(); shadow.effectColor = new Color(.06f, .14f, .25f, .16f); shadow.effectDistance = new Vector2(0, -2);
-            var text = FixtureUiFactory.Text(pin.label, "Name", caption, mobile ? 11 : 12, vehicle ? Color.white : FixtureUiPalette.Ink, TextAnchor.MiddleCenter, vehicle ? FontStyle.Bold : FontStyle.Normal);
-            pin.caption = text;
-            if (vehicle && !mobile)
+            if (mobile && vehicle)
             {
-                background.raycastTarget = true;
-                var button = pin.label.gameObject.AddComponent<Button>(); button.targetGraphic = background;
-                button.onClick.AddListener(() => OperatorControls?.SelectVehicle(vehicleId));
+                pin.label = FixtureUiFactory.Rect(pin.root, "Badge", Vector2.zero, Vector2.zero, Vector2.zero, new Vector2(54, 22));
+                pin.label.pivot = Vector2.zero;
+                var background = Surface(pin.label, new Color(1f, 1f, 1f, .94f));
+                var border = pin.label.gameObject.AddComponent<Outline>();
+                border.effectColor = new Color(.06f, .14f, .25f, .14f);
+                border.effectDistance = new Vector2(1, -1);
+                var shadow = pin.label.gameObject.AddComponent<Shadow>();
+                shadow.effectColor = new Color(.06f, .14f, .25f, .18f);
+                shadow.effectDistance = new Vector2(0, -2.5f);
+                var badgeDot = FixtureUiFactory.Rect(pin.label, "Dot", new Vector2(0, .5f), new Vector2(0, .5f),
+                    new Vector2(7, -4), new Vector2(15, 4));
+                var badgeDotImg = Surface(badgeDot, color);
+                badgeDotImg.sprite = pointSprite;
+                badgeDotImg.type = Image.Type.Simple;
+                var textRect = FixtureUiFactory.Rect(pin.label, "Name", Vector2.zero, Vector2.one,
+                    new Vector2(19, 0), new Vector2(-6, 0));
+                var text = FixtureUiFactory.Text(textRect, "Label", caption, 11, FixtureUiPalette.Ink, TextAnchor.MiddleLeft, FontStyle.Bold);
+                pin.caption = text;
+            }
+            else if (mobile)
+            {
+                float width = Mathf.Clamp(caption.Length * 11 + 16, 44, 110);
+                pin.label = FixtureUiFactory.Rect(pin.root, "Badge", Vector2.zero, Vector2.zero, Vector2.zero, new Vector2(width, 20));
+                pin.label.pivot = Vector2.zero;
+                Surface(pin.label, new Color(1f, 1f, 1f, .90f));
+                var border = pin.label.gameObject.AddComponent<Outline>();
+                border.effectColor = new Color(.06f, .14f, .25f, .12f);
+                border.effectDistance = new Vector2(1, -1);
+                var shadow = pin.label.gameObject.AddComponent<Shadow>();
+                shadow.effectColor = new Color(.06f, .14f, .25f, .14f);
+                shadow.effectDistance = new Vector2(0, -1.5f);
+                var text = FixtureUiFactory.Text(pin.label, "Name", caption, 10, FixtureUiPalette.Ink, TextAnchor.MiddleCenter, FontStyle.Bold);
+                pin.caption = text;
+            }
+            else
+            {
+                float width = vehicle ? 132 : Mathf.Clamp(caption.Length * 12 + 30, 72, 190);
+                pin.label = FixtureUiFactory.Rect(pin.root, "Badge", Vector2.zero, Vector2.zero, Vector2.zero, new Vector2(width, mobile ? 24 : 28));
+                pin.label.pivot = Vector2.zero;
+                var background = Surface(pin.label, vehicle ? color : Color.white);
+                var shadow = pin.label.gameObject.AddComponent<Shadow>(); shadow.effectColor = new Color(.06f, .14f, .25f, .16f); shadow.effectDistance = new Vector2(0, -2);
+                var text = FixtureUiFactory.Text(pin.label, "Name", caption, mobile ? 11 : 12, vehicle ? Color.white : FixtureUiPalette.Ink, TextAnchor.MiddleCenter, vehicle ? FontStyle.Bold : FontStyle.Normal);
+                pin.caption = text;
+                if (vehicle)
+                {
+                    background.raycastTarget = true;
+                    var button = pin.label.gameObject.AddComponent<Button>(); button.targetGraphic = background;
+                    button.onClick.AddListener(() => OperatorControls?.SelectVehicle(vehicleId));
+                }
             }
             if (!vehicle && !mobile)
             {
@@ -3394,29 +3443,80 @@ namespace InhaExpress.Client.Presentation
                 var anchor = view.position + Vector2.Scale(new Vector2(point.x, point.y), view.size);
                 pin.root.anchorMin = pin.root.anchorMax = anchor;
                 var origin = Vector2.Scale(anchor, size);
-                bool showLabel = !inset && (pin.vehicleId != null || (!mobile && (pin.hovered || selectedHub == pin)));
+                bool mobileHubOverview = mobile && pin.vehicleId == null && focusVehicleId == null;
+                bool showLabel = !inset && (pin.vehicleId != null || mobileHubOverview || (!mobile && (pin.hovered || selectedHub == pin)));
                 pin.label.gameObject.SetActive(showLabel);
-                pin.leader.gameObject.SetActive(showLabel);
+                pin.leader.gameObject.SetActive(showLabel && !mobile);
                 if (!showLabel) continue;
                 var labelSize = pin.label.rect.size;
                 Rect candidate = default;
-                // Bounded placement search, no per-frame collections or scene scans.
-                for (int attempt = 0; attempt < 20; attempt++)
+                if (mobile && pin.vehicleId != null)
                 {
-                    float dx = attempt % 2 == 0 ? 12 : -labelSize.x - 12;
-                    float dy = 12 + (attempt / 2) * 32;
-                    if (attempt % 4 >= 2) dy = -dy;
-                    candidate = new Rect(Mathf.Clamp(origin.x + dx, bounds.xMin, bounds.xMax - labelSize.x),
-                        Mathf.Clamp(origin.y + dy, bounds.yMin, bounds.yMax - labelSize.y), labelSize.x, labelSize.y);
-                    bool overlap = false;
-                    foreach (var used in placedLabels) if (used.Overlaps(candidate)) { overlap = true; break; }
-                    if (!overlap) break;
+                    // Place mobile vehicle pill behind/beside the vehicle so it never covers the planned route ahead.
+                    var ahead = projectionCamera.WorldToViewportPoint(position + pin.target.forward * 5f);
+                    var fwdScreen = Vector2.Scale(new Vector2(ahead.x - point.x, ahead.y - point.y), Vector2.Scale(view.size, size));
+                    var back = fwdScreen.sqrMagnitude > 1f ? -fwdScreen.normalized : Vector2.up;
+                    var side = new Vector2(-back.y, back.x);
+                    for (int attempt = 0; attempt < 7; attempt++)
+                    {
+                        var dir = attempt switch
+                        {
+                            0 => back,
+                            1 => (back + side).normalized,
+                            2 => (back - side).normalized,
+                            3 => side,
+                            4 => -side,
+                            5 => Vector2.up,
+                            _ => Vector2.down,
+                        };
+                        float clearance = 22f + Mathf.Abs(dir.x) * labelSize.x * .5f + Mathf.Abs(dir.y) * labelSize.y * .5f;
+                        var center = origin + dir * clearance;
+                        candidate = new Rect(
+                            Mathf.Clamp(center.x - labelSize.x * .5f, bounds.xMin, bounds.xMax - labelSize.x),
+                            Mathf.Clamp(center.y - labelSize.y * .5f, bounds.yMin, bounds.yMax - labelSize.y),
+                            labelSize.x, labelSize.y);
+                        bool overlap = false;
+                        foreach (var used in placedLabels) if (used.Overlaps(candidate)) { overlap = true; break; }
+                        if (!overlap) break;
+                    }
+                }
+                else if (mobileHubOverview)
+                {
+                    for (int attempt = 0; attempt < 4; attempt++)
+                    {
+                        float dy = attempt switch { 0 => 10f, 1 => -labelSize.y - 10f, 2 => 34f, _ => -labelSize.y - 34f };
+                        candidate = new Rect(
+                            Mathf.Clamp(origin.x - labelSize.x * .5f, bounds.xMin, bounds.xMax - labelSize.x),
+                            Mathf.Clamp(origin.y + dy, bounds.yMin, bounds.yMax - labelSize.y),
+                            labelSize.x, labelSize.y);
+                        bool overlap = false;
+                        foreach (var used in placedLabels) if (used.Overlaps(candidate)) { overlap = true; break; }
+                        if (!overlap) break;
+                    }
+                }
+                else
+                {
+                    // Bounded placement search, no per-frame collections or scene scans.
+                    for (int attempt = 0; attempt < 20; attempt++)
+                    {
+                        float dx = attempt % 2 == 0 ? 12 : -labelSize.x - 12;
+                        float dy = 12 + (attempt / 2) * 32;
+                        if (attempt % 4 >= 2) dy = -dy;
+                        candidate = new Rect(Mathf.Clamp(origin.x + dx, bounds.xMin, bounds.xMax - labelSize.x),
+                            Mathf.Clamp(origin.y + dy, bounds.yMin, bounds.yMax - labelSize.y), labelSize.x, labelSize.y);
+                        bool overlap = false;
+                        foreach (var used in placedLabels) if (used.Overlaps(candidate)) { overlap = true; break; }
+                        if (!overlap) break;
+                    }
                 }
                 pin.label.anchoredPosition = candidate.position - origin;
                 placedLabels.Add(new Rect(candidate.x - 3, candidate.y - 3, candidate.width + 6, candidate.height + 6));
-                var end = new Vector2(Mathf.Clamp(origin.x, candidate.xMin, candidate.xMax), Mathf.Clamp(origin.y, candidate.yMin, candidate.yMax)) - origin;
-                pin.leader.sizeDelta = new Vector2(end.magnitude, 1.5f);
-                pin.leader.localRotation = Quaternion.Euler(0, 0, Mathf.Atan2(end.y, end.x) * Mathf.Rad2Deg);
+                if (!mobile)
+                {
+                    var end = new Vector2(Mathf.Clamp(origin.x, candidate.xMin, candidate.xMax), Mathf.Clamp(origin.y, candidate.yMin, candidate.yMax)) - origin;
+                    pin.leader.sizeDelta = new Vector2(end.magnitude, 1.5f);
+                    pin.leader.localRotation = Quaternion.Euler(0, 0, Mathf.Atan2(end.y, end.x) * Mathf.Rad2Deg);
+                }
             }
         }
 
