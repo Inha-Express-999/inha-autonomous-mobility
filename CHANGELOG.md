@@ -1,5 +1,15 @@
 # 변경 이력
 
+## 0.6.16.16 · 2026-12-15 · Android 캠퍼스 지도 셰이더 변형 보존
+
+- 작업(Unity Editor)으로 Android 빌드의 `FlatKit/Stylized Surface`, `FlatKit/Terrain`, `Universal Render Pipeline/Lit`에서 `ForwardLit` 변형을 보존한다.
+- 변경 이유는 Android 빌드에서 Vulkan과 OpenGLES3의 `ForwardLit` 변형이 모두 제거되어 차량 핀과 경로선만 보이고 캠퍼스 배경이 빠지는 증상을 해결하기 위해서다.
+- 호환성 및 마이그레이션 영향은 없다. 셰이더 보존 대상은 Android 빌드로 제한하며 통신과 지도 스키마는 기존 버전을 사용한다.
+- Unity 6000.3.21f1의 `0.6.16.15` 수정 APK에서 API별 FlatKit 표면 192개, 지형 32개, URP Lit 96개를 확인했다. APK 서명 검증을 통과했으며 사용자가 Android 실기기에서 지도 표시가 복구됐다고 확인했다.
+- `0.6.16.16` 지도 매니페스트와 Unity 지도 스냅샷을 재생성하고 기존 지도 데이터 해시를 확인했다. 로컬 서버의 `/v1/desktop/info`가 `0.6.16.16`을 반환했다.
+- 배터리 충전 상태와 하이테크 도로 후보 테스트의 실패는 직전 커밋에서도 동일하게 재현했다.
+- 기존 식생·날씨 셰이더 오류 6건은 남아 있다. 실기기 확인은 `0.6.16.15` 수정 APK에서 수행했다.
+
 ## 0.6.16.15 · 2026-12-14 · IL2CPP 빌드 시 루트 VERSION 헤더 충돌 방어 훅 확장
 
 - 작업(Unity Editor): `Assets/CampusSim/Editor/Il2CppVersionHeaderGuard.cs`에 `IPreprocessBuildWithReport` / `IPostprocessBuildWithReport` 기반 `BuildHook`과 `EditorApplication.update` 종료 감시(`RestoreWhenBuildEnds`)를 추가했다. Unity 6 Build Profiles나 직접 `BuildPipeline.BuildPlayer` 호출 등 `BuildPlayerWindow.RegisterBuildPlayerHandler`를 거치지 않는 IL2CPP 빌드에서도 시작 시 루트 `VERSION`을 임시 이동해 Android NDK `<version>` 헤더 섀도잉을 방지하고, 성공·실패·취소 여부와 무관하게 빌드 종료 즉시 `VERSION`을 복원한다.
