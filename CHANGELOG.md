@@ -1,5 +1,12 @@
 # 변경 이력
 
+## 0.6.16.1 · 2026-12-14 · WebClientHud 컴파일 오류 수정
+
+- 작업(Unity): `WebClientHud.cs`의 `map.ServerUrl` 참조 두 곳을 `CampusServerMap.serverUrl`로 수정해 `CS1061` 컴파일 오류를 해결했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: `grep -rn "ServerUrl" Assets/CampusSim/Scripts/`로 잔여 오타 없음 확인.
+- 미검증/한계: Unity Editor 재컴파일 완료 및 플레이테스트는 미실행.
+
 ## 0.6.16.0 · 2026-12-14 · iOS 빌드·아이콘 수정, 모바일 화질, 차량 실루엣, 보행자 동기화
 
 - 작업(iOS·빌드): `MobileClientBuild`에서 Xcode 내보내기 시 `ENABLE_USER_SCRIPT_SANDBOXING = NO`를 자동 적용하고 `Info.plist` 저장 시 `<!DOCTYPE ...>`의 빈 `[]`를 제거했다. 앱 아이콘(`rail_icon.png`)의 투명 모서리를 제거한 `1024×1024` 불투명 RGB PNG로 교체하고 비압축으로 설정했다.

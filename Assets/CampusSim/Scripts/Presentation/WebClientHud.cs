@@ -2938,7 +2938,7 @@ namespace InhaExpress.Client.Presentation
 
         private void SyncDisplayPedestrians()
         {
-            if (mobile || map == null || string.IsNullOrEmpty(map.ServerUrl) || syncingPedestrians) return;
+            if (mobile || map == null || string.IsNullOrEmpty(map.serverUrl) || syncingPedestrians) return;
             var pose = PedestrianScenarioActions.ReadActivePose?.Invoke();
             bool active = pose.HasValue;
             if (!active && !lastPedestrianActive) return;
@@ -2958,7 +2958,7 @@ namespace InhaExpress.Client.Presentation
             syncingPedestrians = true;
             try
             {
-                using var request = new UnityWebRequest(map.ServerUrl.TrimEnd('/') + "/v1/demo/display-pedestrians", "POST");
+                using var request = new UnityWebRequest(map.serverUrl.TrimEnd('/') + "/v1/demo/display-pedestrians", "POST");
                 request.uploadHandler = new UploadHandlerRaw(System.Text.Encoding.UTF8.GetBytes(json));
                 request.downloadHandler = new DownloadHandlerBuffer();
                 request.SetRequestHeader("Content-Type", "application/json");
