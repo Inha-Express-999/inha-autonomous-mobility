@@ -95,6 +95,7 @@ namespace InhaExpress.Client.Presentation
         private static readonly Color[] VehicleColors ={ new Color(.086f, .467f, 1), new Color(.486f, .361f, .906f), new Color(.063f, .659f, .584f) };
         private ServerMapMarker[] hubs;
         private RectTransform safeRoot;
+        private RectTransform mobileTopSafeFill, mobileBottomSafeFill;
         public PcOperatorControls OperatorControls { get; private set; }
         private Toggle[] vehicleButtons;
         private readonly Dictionary<string, UnityAutonomousClient> automaticClients = new Dictionary<string, UnityAutonomousClient>();
@@ -220,6 +221,18 @@ namespace InhaExpress.Client.Presentation
             alerts = OperatorAlertStack.Create(mobile ? (Transform)safe : canvasRoot.transform, mobile ? 72 : 76, mobile ? 358 : 460);
             if (mobile)
             {
+                mobileTopSafeFill = FixtureUiFactory.Rect(canvasRoot.transform, "Mobile Top Safe Fill",
+                    new Vector2(0, 1), Vector2.one, Vector2.zero, Vector2.zero);
+                mobileTopSafeFill.SetAsFirstSibling();
+                var topImg = mobileTopSafeFill.gameObject.AddComponent<Image>();
+                topImg.color = FixtureUiPalette.Surface;
+                topImg.raycastTarget = false;
+                mobileBottomSafeFill = FixtureUiFactory.Rect(canvasRoot.transform, "Mobile Bottom Safe Fill",
+                    Vector2.zero, new Vector2(1, 0), Vector2.zero, Vector2.zero);
+                mobileBottomSafeFill.SetAsFirstSibling();
+                var bottomImg = mobileBottomSafeFill.gameObject.AddComponent<Image>();
+                bottomImg.color = FixtureUiPalette.Surface;
+                bottomImg.raycastTarget = false;
                 BuildMobileHeader(root);
                 BuildMobile(root);
                 // ODbL attribution (AGENTS §17) stays in the quiet footer instead of over the map.
@@ -384,6 +397,21 @@ namespace InhaExpress.Client.Presentation
                     }
             fittedSize = fit * (mobile ? 1.04f : 1.08f);
             if (OperatorControls != null) OperatorControls.Resize(fittedSize);
+            if (mobile && Screen.height > 0)
+            {
+                if (mobileTopSafeFill != null)
+                {
+                    mobileTopSafeFill.anchorMin = new Vector2(0, safe.yMax / Screen.height);
+                    mobileTopSafeFill.anchorMax = Vector2.one;
+                    mobileTopSafeFill.offsetMin = mobileTopSafeFill.offsetMax = Vector2.zero;
+                }
+                if (mobileBottomSafeFill != null)
+                {
+                    mobileBottomSafeFill.anchorMin = Vector2.zero;
+                    mobileBottomSafeFill.anchorMax = new Vector2(1, safe.yMin / Screen.height);
+                    mobileBottomSafeFill.offsetMin = mobileBottomSafeFill.offsetMax = Vector2.zero;
+                }
+            }
             lastScreenSize = new Vector2Int(Screen.width, Screen.height);
             lastSafeArea = safe;
         }
@@ -2931,8 +2959,16 @@ namespace InhaExpress.Client.Presentation
             }
         }
 
+        private sealed class MobilePedestrianState
+        {
+            public Vector3 samplePos;
+            public Vector3 velocity;
+            public float sampleTime;
+            public float yaw;
+            public bool walking;
+        }
         private readonly Dictionary<string, GameObject> mobilePedestrianViews = new Dictionary<string, GameObject>();
-        private readonly Dictionary<string, (Vector3 pos, float yaw)> mobilePedestrianTargets = new Dictionary<string, (Vector3, float)>();
+        private readonly Dictionary<string, MobilePedestrianState> mobilePedestrianTargets = new Dictionary<string, MobilePedestrianState>();
         private float nextPedestrianSyncAt;
         private bool syncingPedestrians, lastPedestrianActive;
 
@@ -2971,6 +3007,7 @@ namespace InhaExpress.Client.Presentation
         private void UpdateMobilePedestrians()
         {
             var entries = map?.LatestState?.display_pedestrians;
+            float built = map != null ? map.LatestStateBuiltAt : Time.unscaledTime;
             var seen = new HashSet<string>();
             if (entries != null)
             {
@@ -2981,7 +3018,38 @@ namespace InhaExpress.Client.Presentation
                     var targetPos = new Vector3(entry.x, entry.y, entry.z);
                     float ground = GroundHeight(targetPos);
                     if (!float.IsNaN(ground)) targetPos.y = ground;
-                    mobilePedestrianTargets[entry.id] = (targetPos, entry.heading_deg);
+                    if (!mobilePedestrianTargets.TryGetValue(entry.id, out var state))
+                    {
+                        state = new MobilePedestrianState
+                        {
+                            samplePos = targetPos,
+                            velocity = entry.walking ? Quaternion.Euler(0, entry.heading_deg, 0) * Vector3.forward * 1.3f : Vector3.zero,
+                            sampleTime = built,
+                            yaw = entry.heading_deg,
+                            walking = entry.walking,
+                        };
+                        mobilePedestrianTargets[entry.id] = state;
+                    }
+                    else
+                    {
+                        if (built > state.sampleTime + 1e-3f)
+                        {
+                            float sampleDt = built - state.sampleTime;
+                            Vector3 delta = Flat(targetPos - state.samplePos);
+                            if (!entry.walking) state.velocity = Vector3.zero;
+                            else if (sampleDt > .05f && sampleDt < 2f && delta.sqrMagnitude > 1e-4f)
+                            {
+                                Vector3 measured = Vector3.ClampMagnitude(delta / sampleDt, 3.5f);
+                                state.velocity = state.velocity.sqrMagnitude > 1e-4f ? Vector3.Lerp(state.velocity, measured, .5f) : measured;
+                            }
+                            else if (state.velocity.sqrMagnitude < 1e-4f)
+                                state.velocity = Quaternion.Euler(0, entry.heading_deg, 0) * Vector3.forward * 1.3f;
+                            state.samplePos = targetPos;
+                            state.sampleTime = built;
+                        }
+                        state.yaw = entry.heading_deg;
+                        state.walking = entry.walking;
+                    }
                     if (!mobilePedestrianViews.TryGetValue(entry.id, out var actor) || actor == null)
                     {
                         var prefab = Resources.Load<GameObject>("Pedestrians/CrossingVisual");
@@ -2993,21 +3061,40 @@ namespace InhaExpress.Client.Presentation
                         {
                             anim.applyRootMotion = false;
                             anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                            anim.SetBool("walk", entry.walking);
+                            if (entry.walking)
+                            {
+                                int walk = Animator.StringToHash("Base Layer.Walking");
+                                if (anim.HasState(0, walk)) anim.Play(walk, 0, 0);
+                            }
                         }
                         mobilePedestrianViews[entry.id] = actor;
+                    }
+                    else
+                    {
+                        foreach (var anim in actor.GetComponentsInChildren<Animator>(true))
+                            anim.SetBool("walk", entry.walking);
                     }
                 }
             }
             var toRemove = new List<string>();
+            float dt = Time.unscaledDeltaTime;
+            float blend = 1f - Mathf.Exp(-8f * dt);
+            float turn = 1f - Mathf.Exp(-10f * dt);
             foreach (var pair in mobilePedestrianViews)
             {
                 if (!seen.Contains(pair.Key)) { if (pair.Value != null) Destroy(pair.Value); toRemove.Add(pair.Key); }
-                else if (pair.Value != null && mobilePedestrianTargets.TryGetValue(pair.Key, out var target))
+                else if (pair.Value != null && mobilePedestrianTargets.TryGetValue(pair.Key, out var state))
                 {
-                    float t = 1f - Mathf.Exp(-10f * Time.unscaledDeltaTime);
+                    float age = Mathf.Clamp(Time.unscaledTime - state.sampleTime, 0f, .6f);
+                    Vector3 predictedPos = state.samplePos + state.velocity * age;
+                    float ground = GroundHeight(predictedPos);
+                    if (!float.IsNaN(ground)) predictedPos.y = ground;
+                    Vector3 nextPos = Vector3.Lerp(pair.Value.transform.position + state.velocity * dt, predictedPos, blend);
+                    nextPos.y = predictedPos.y;
                     pair.Value.transform.SetPositionAndRotation(
-                        Vector3.Lerp(pair.Value.transform.position, target.pos, t),
-                        Quaternion.Slerp(pair.Value.transform.rotation, Quaternion.Euler(0, target.yaw, 0), t));
+                        nextPos,
+                        Quaternion.Slerp(pair.Value.transform.rotation, Quaternion.Euler(0, state.yaw, 0), turn));
                 }
             }
             foreach (var id in toRemove) { mobilePedestrianViews.Remove(id); mobilePedestrianTargets.Remove(id); }

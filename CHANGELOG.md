@@ -1,5 +1,14 @@
 # 변경 이력
 
+## 0.6.16.6 · 2026-12-14 · 모바일 보행자 애니메이션·예측 이동 및 iOS Safe Area 상하단 배경 채움
+
+- 작업(모바일 보행자): `WebClientHud.UpdateMobilePedestrians`에 `Animator`의 `"walk"` 파라미터 동기화(`Base Layer.Walking` 즉시 재생)와 `LatestStateBuiltAt` 속도 추정 기반 client-side prediction·보정을 추가했다.
+- 작업(모바일 UI): `WebClientHud.Build`/`RefreshViewport`에 `Mobile Top Safe Fill`과 `Mobile Bottom Safe Fill`(`FixtureUiPalette.Surface`)을 추가해 iOS 노치/Dynamic Island 상단 및 하단 Safe Area 밖 여백을 배경색으로 채웠다.
+- 작업(지도): `VERSION`(`0.6.16.6`)에 맞춰 `maps/inha_osm_runtime/manifest.json`을 `campus_sim.map_builder`로 재생성했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: `.\.venv\Scripts\python.exe -m campus_sim.map_builder` 실행, `campus_sim.desktop_server` 기동 및 `/v1/desktop/info` 응답(`OK=True`) 확인.
+- 미검증/한계: Unity Editor C# 컴파일 및 iOS/모바일 실기기 동작 확인은 미실행.
+
 ## 0.6.16.5 · 2026-12-14 · PC 라운드 아이콘 분리 복원 및 PC 품질·해상도·머티리얼 설정 반영
 
 - 작업(아이콘): `v0.6.16.0` 이전의 투명 라운드 아이콘을 `Assets/InhaCampus/Textures/rail_icon_pc.png`로 복원하고 `ProjectSettings.asset`의 `m_BuildTargetIcons`에 `Standalone` 전용 아이콘으로 연결해 iOS용 불투명 `rail_icon.png`와 분리했다.
