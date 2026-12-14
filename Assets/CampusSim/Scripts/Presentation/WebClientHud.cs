@@ -191,7 +191,11 @@ namespace InhaExpress.Client.Presentation
         private void Build(bool passenger)
         {
             mobile = passenger;
-            if (mobile) passengerId = ClientServerSettings.PassengerId;
+            if (mobile)
+            {
+                passengerId = ClientServerSettings.PassengerId;
+                mobilePedestrianPrefab = Resources.Load<GameObject>("Pedestrians/CrossingVisual");
+            }
             if (mobile)
             {
                 try
@@ -2969,6 +2973,7 @@ namespace InhaExpress.Client.Presentation
         }
         private readonly Dictionary<string, GameObject> mobilePedestrianViews = new Dictionary<string, GameObject>();
         private readonly Dictionary<string, MobilePedestrianState> mobilePedestrianTargets = new Dictionary<string, MobilePedestrianState>();
+        private GameObject mobilePedestrianPrefab;
         private float nextPedestrianSyncAt;
         private bool syncingPedestrians, lastPedestrianActive;
 
@@ -3000,6 +3005,8 @@ namespace InhaExpress.Client.Presentation
                 request.SetRequestHeader("Content-Type", "application/json");
                 request.timeout = 2;
                 yield return request.SendWebRequest();
+                if (request.result != UnityWebRequest.Result.Success)
+                    Debug.LogWarning("CAMPUS_DISPLAY_PEDESTRIAN_POST_FAILED code=" + request.responseCode + " err=" + request.error);
             }
             finally { syncingPedestrians = false; }
         }
@@ -3052,9 +3059,12 @@ namespace InhaExpress.Client.Presentation
                     }
                     if (!mobilePedestrianViews.TryGetValue(entry.id, out var actor) || actor == null)
                     {
-                        var prefab = Resources.Load<GameObject>("Pedestrians/CrossingVisual");
-                        if (prefab == null) continue;
+                        var prefab = mobilePedestrianPrefab != null
+                            ? mobilePedestrianPrefab
+                            : (mobilePedestrianPrefab = Resources.Load<GameObject>("Pedestrians/CrossingVisual"));
+                        if (prefab == null) { Debug.LogWarning("CAMPUS_MOBILE_PEDESTRIAN_PREFAB_MISSING"); continue; }
                         actor = Instantiate(prefab, targetPos, Quaternion.Euler(0, entry.heading_deg, 0));
+                        Debug.Log("CAMPUS_MOBILE_PEDESTRIAN_SPAWN id=" + entry.id + " pos=" + targetPos);
                         actor.name = "Mobile Display Pedestrian (" + entry.id + ")";
                         foreach (var col in actor.GetComponentsInChildren<Collider>(true)) col.enabled = false;
                         foreach (var anim in actor.GetComponentsInChildren<Animator>(true))

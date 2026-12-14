@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 0.6.16.7 · 2026-12-14 · 모바일 보행자 프리팹 사전 로드 및 동기화 진단 로그
+
+- 작업(Unity): `WebClientHud.Build()`에서 `Pedestrians/CrossingVisual` 프리팹을 미리 로드(`mobilePedestrianPrefab`)해 보행자 트리거 수신 시 `LateUpdate()` 내 동기 리소스 로드로 인한 iOS 프레임 멈춤/HTTP 타임아웃을 방지했다.
+- 작업(진단): `CAMPUS_DISPLAY_PEDESTRIAN_POST_FAILED`, `CAMPUS_MOBILE_PEDESTRIAN_SPAWN`, `CAMPUS_MOBILE_PEDESTRIAN_PREFAB_MISSING` 로그를 추가했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: 사용자 실기기 iOS 재실행에서 멈춤/연결 단절 해소 확인.
+- 미검증/한계: 자동화 PlayMode/pytest 스위트는 이번 패치에서 미실행.
+
 ## 0.6.16.6 · 2026-12-14 · 모바일 보행자 애니메이션·예측 이동 및 iOS Safe Area 상하단 배경 채움
 
 - 작업(모바일 보행자): `WebClientHud.UpdateMobilePedestrians`에 `Animator`의 `"walk"` 파라미터 동기화(`Base Layer.Walking` 즉시 재생)와 `LatestStateBuiltAt` 속도 추정 기반 client-side prediction·보정을 추가했다.
