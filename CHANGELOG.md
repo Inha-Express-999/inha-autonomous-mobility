@@ -1,5 +1,14 @@
 # 변경 이력
 
+## 0.6.16.5 · 2026-12-14 · PC 라운드 아이콘 분리 복원 및 PC 품질·해상도·머티리얼 설정 반영
+
+- 작업(아이콘): `v0.6.16.0` 이전의 투명 라운드 아이콘을 `Assets/InhaCampus/Textures/rail_icon_pc.png`로 복원하고 `ProjectSettings.asset`의 `m_BuildTargetIcons`에 `Standalone` 전용 아이콘으로 연결해 iOS용 불투명 `rail_icon.png`와 분리했다.
+- 작업(PC 설정·머티리얼): `ProjectSettings.asset`의 기본 창 크기(`1600×900`), `QualitySettings.asset`의 PC 프로필 `antiAliasing: 4`, `VehicleOccludedSilhouette.mat`의 URP 직렬화 갱신을 반영했다.
+- 작업(지도): `VERSION`(`0.6.16.5`)에 맞춰 `maps/inha_osm_runtime/manifest.json`을 `campus_sim.map_builder`로 재생성했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: `.\.venv\Scripts\python.exe -m campus_sim.map_builder` 실행, `campus_sim.desktop_server` 기동 및 `/v1/desktop/info` 응답 확인, `ProjectSettings.asset` 아이콘 YAML 확인.
+- 미검증/한계: Windows PC 재빌드 후 실행 파일 아이콘 및 창 크기·안티앨리어싱 육안 확인은 미실행.
+
 ## 0.6.16.4 · 2026-12-14 · 지도 manifest VERSION 해시 동기화 및 차량 실루엣 자가 가림 수정
 
 - 작업(지도): `VERSION`(`0.6.16.4`)과 불일치하던 `maps/inha_osm_runtime/manifest.json`의 `build_project_version` 및 `sources.project_version.sha256`를 `campus_sim.map_builder`로 재생성해 동기화했다.
