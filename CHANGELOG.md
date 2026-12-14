@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 0.6.16.4 · 2026-12-14 · 지도 manifest VERSION 해시 동기화 및 차량 실루엣 자가 가림 수정
+
+- 작업(지도): `VERSION`(`0.6.16.4`)과 불일치하던 `maps/inha_osm_runtime/manifest.json`의 `build_project_version` 및 `sources.project_version.sha256`를 `campus_sim.map_builder`로 재생성해 동기화했다.
+- 작업(렌더링): `PC_Renderer.asset`과 `Mobile_Renderer.asset`에 `Vehicle Stencil Mark`(`Depth Test = LessEqual`, `Stencil = Replace 1`) 패스를 추가하고 `Vehicle Occluded Silhouette`에 `Stencil = NotEqual 1`, `Pass = Replace`를 적용해 차량 내부/뒷면 메시가 차체 위로 파랗게 비치거나 알파가 중첩되는 현상을 방지했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: `.\.venv\Scripts\python.exe -m campus_sim.map_builder` 실행, `campus_sim.desktop_server` 기동 및 `/v1/desktop/info` 응답(`OK=True`) 확인, 렌더러 YAML diff 확인.
+- 미검증/한계: Unity Editor Play 화면 육안 확인 및 Windows PC/iOS 재빌드는 미실행.
+
 ## 0.6.16.3 · 2026-12-14 · iOS 텍스처 메모리 절감(절반 밉맵·MSAA 해제·물 하이트패스 비활성)
 
 - 작업(품질·메모리): `sharedassets2.assets`(1.1 GB) 기반 iOS OOM(3376 MB 초과)을 해소하기 위해 `QualitySettings` 모바일 프로필에 `globalTextureMipmapLimit: 1`(텍스처 메모리 약 75% 절감), `antiAliasing: 0`, `shadowCascades: 1`, `shadowDistance: 50`, `streamingMipmapsMemoryBudget: 128`을 적용했다.
