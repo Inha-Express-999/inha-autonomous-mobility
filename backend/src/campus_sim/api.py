@@ -8,6 +8,7 @@ from fastapi import FastAPI, HTTPException, status, WebSocket, WebSocketDisconne
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from campus_sim import __version__
 from campus_sim.avoidance_demo import AvoidancePreview, avoidance_preview
 from campus_sim.avoidance_simulation import simulate_avoidance
 from campus_sim.dispatch_comparison import DispatchComparison, compare_dispatch
@@ -53,7 +54,7 @@ def create_app(service: MobilityService | None = None) -> FastAPI:
             with suppress(asyncio.CancelledError):
                 await task
 
-    app = FastAPI(title="Inha Mobil API", version="0.6.15.0", lifespan=lifespan)
+    app = FastAPI(title="Inha Mobil API", version=__version__, lifespan=lifespan)
     app.state.service = service or MobilityService.from_osm_map()
     app.state.demo = None
     app.state.demo_lock = RLock()

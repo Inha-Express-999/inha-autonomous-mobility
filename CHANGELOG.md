@@ -1,5 +1,13 @@
 # 변경 이력
 
+## 0.6.16.10 · 2026-12-14 · FastAPI 서버 버전 하드코딩 제거 및 지도 manifest 동기화
+
+- 작업(서버): `backend/src/campus_sim/api.py`의 `FastAPI(..., version="0.6.15.0")` 하드코딩을 `campus_sim.__version__` 참조로 교체해 `/v1/desktop/info`와 `/openapi.json`이 항상 현재 버전(`0.6.16.10`)과 일치하도록 수정했다.
+- 작업(지도): `VERSION`(`0.6.16.10`)에 맞춰 `maps/inha_osm_runtime/manifest.json`을 `campus_sim.map_builder`로 재생성해 해시 불일치를 해소했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: `.\.venv\Scripts\python.exe -m campus_sim.map_builder` 실행, `campus_sim.desktop_server` 기동 및 `/v1/desktop/info`의 `"project_version":"0.6.16.10"` 확인.
+- 미검증/한계: 전체 pytest 스위트 및 Unity Editor/PC 실행 확인은 미실행.
+
 ## 0.6.16.9 · 2026-12-14 · ClientSettingsPanel.IsOpen 컴파일 오류 수정
 
 - 작업(Unity): `ClientSettingsPanel`에 `public bool IsOpen => overlay != null && overlay.gameObject.activeSelf;`를 추가해 `WebClientHud.HandleMobileMapGestures()`의 `CS1061` 컴파일 오류를 해결했다.
