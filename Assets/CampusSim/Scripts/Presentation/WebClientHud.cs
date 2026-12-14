@@ -19,6 +19,7 @@ namespace InhaExpress.Client.Presentation
         // Mobile: orthographic half-height (m) of the map while it follows the passenger's dispatched vehicle.
         // Mobile: the bottom sheet covers the screen below this fraction; the map fills the rest.
         private const float MobileSheetTop = .56f;
+        private const float MobileMapReturnSeconds = 10f;
         private static string MobileFooter => $"v{Application.version}    © OpenStreetMap contributors";
         private const float PassengerFocusViewMeters = 20f;   // following the car: the street around it reads
         private const float PassengerServiceViewMeters = 8f;  // boarding / alighting: close on the car and the stop
@@ -1959,6 +1960,13 @@ namespace InhaExpress.Client.Presentation
         private void BuildMobile(RectTransform root)
         {
             // White bottom sheet: its rounded top edge rises a little over the map with a soft shadow.
+            var routeLayer = FixtureUiFactory.Rect(root, "Mobile Planned Route",
+                new Vector2(0, MobileSheetTop), new Vector2(1, .92f), Vector2.zero, Vector2.zero);
+            routeLayer.gameObject.AddComponent<RectMask2D>();
+            var route = FixtureUiFactory.Rect(routeLayer, "Clipped route", Vector2.zero, Vector2.one, Vector2.zero, Vector2.zero);
+            routeOverlays = new[] { route.gameObject.AddComponent<CampusRouteOverlay>() };
+            routeOverlays[0].color = VehicleColors[0];
+            routeOverlays[0].raycastTarget = false;
             var sheetBackground = FixtureUiFactory.Rect(root, "Sheet Background", Vector2.zero, new Vector2(1, MobileSheetTop),
                 new Vector2(0, -24), new Vector2(0, 16));
             Surface(sheetBackground, FixtureUiPalette.Surface);
@@ -2554,12 +2562,22 @@ namespace InhaExpress.Client.Presentation
             if (assignment != focusAssignment)
             {
                 focusAssignment = assignment;
+                mobileMapManualUntil = 0;
+                mobileMapNeedsReturn = false;
                 if (assignment == null) OperatorControls.DeselectVehicle();
             }
             focusVehicleId = vehicle?.id;
+            if (routeOverlays != null && routeOverlays.Length > 0)
+            {
+                bool showRoute = vehicle != null && vehicle.observation_fresh &&
+                    vehicle.phase != "READY" && vehicle.phase != "CHARGING";
+                routeOverlays[0].SetRoute(worldCamera, vehicle?.mission_id,
+                    vehicle?.route_unity, vehicle?.route_progress_m ?? 0, showRoute);
+            }
             // The shown model is interpolated every frame (TrackFocusedVehicle); the raw server
             // position is used only until that model has been placed.
-            if (vehicle != null && !(mobileVehicleViews.TryGetValue(vehicle.id, out var view) && view.root != null && view.placed))
+            if (vehicle != null && Time.unscaledTime >= mobileMapManualUntil &&
+                !(mobileVehicleViews.TryGetValue(vehicle.id, out var view) && view.root != null && view.placed))
                 OperatorControls.TrackMapPoint(ReportedVehiclePosition(vehicle), PassengerViewMeters);
         }
 
@@ -3150,11 +3168,109 @@ namespace InhaExpress.Client.Presentation
         private static Vector3 Flat(Vector3 value) { value.y = 0; return value; }
 
         // Mobile: every frame, keep the map centered on the shown model of the passenger's vehicle.
+        private bool mobilePanning, mobileMousePanning, mobileMapNeedsReturn;
+        private float mobileMapManualUntil;
+
+        private void HandleMobileMapGestures()
+        {
+            if (OperatorControls == null || worldCamera == null || (settingsPanel != null && settingsPanel.IsOpen) ||
+                !Application.isFocused)
+            {
+                mobilePanning = mobileMousePanning = false;
+                return;
+            }
+            var rect = worldCamera.pixelRect;
+            var ts = Touchscreen.current;
+            if (ts != null)
+            {
+                UnityEngine.InputSystem.Controls.TouchControl first = null, second = null;
+                int count = 0;
+                foreach (var touch in ts.touches)
+                {
+                    if (!touch.isInProgress) continue;
+                    if (!rect.Contains(touch.startPosition.ReadValue())) continue;
+                    if (count == 0) first = touch;
+                    else if (count == 1) second = touch;
+                    count++;
+                    if (count >= 2) break;
+                }
+                if (count >= 2)
+                {
+                    mobilePanning = false;
+                    Vector2 p0 = first.position.ReadValue(), p1 = second.position.ReadValue();
+                    Vector2 d0 = first.delta.ReadValue(), d1 = second.delta.ReadValue();
+                    float prevDist = Vector2.Distance(p0 - d0, p1 - d1);
+                    float currDist = Vector2.Distance(p0, p1);
+                    if (prevDist > 4f && currDist > 4f && Mathf.Abs(currDist - prevDist) > .25f)
+                        OperatorControls.Zoom(prevDist / currDist);
+                    Vector2 midDelta = (d0 + d1) * .5f;
+                    if (midDelta.sqrMagnitude > .01f) OperatorControls.Pan(midDelta);
+                    mobileMapManualUntil = Time.unscaledTime + MobileMapReturnSeconds;
+                    mobileMapNeedsReturn = true;
+                    return;
+                }
+                if (count == 1)
+                {
+                    var phase = first.phase.ReadValue();
+                    if (phase == UnityEngine.InputSystem.TouchPhase.Began)
+                        mobilePanning = EventSystem.current == null || !EventSystem.current.IsPointerOverGameObject(first.touchId.ReadValue());
+                    else if (mobilePanning && phase == UnityEngine.InputSystem.TouchPhase.Moved)
+                    {
+                        Vector2 delta = first.delta.ReadValue();
+                        if (delta.sqrMagnitude > .01f)
+                        {
+                            OperatorControls.Pan(delta);
+                            mobileMapManualUntil = Time.unscaledTime + MobileMapReturnSeconds;
+                            mobileMapNeedsReturn = true;
+                        }
+                    }
+                    else if (phase == UnityEngine.InputSystem.TouchPhase.Ended || phase == UnityEngine.InputSystem.TouchPhase.Canceled)
+                        mobilePanning = false;
+                    return;
+                }
+                mobilePanning = false;
+            }
+            var mouse = Mouse.current;
+            if (mouse == null) { mobileMousePanning = false; return; }
+            bool overMap = rect.Contains(mouse.position.ReadValue()) &&
+                (EventSystem.current == null || !EventSystem.current.IsPointerOverGameObject());
+            float wheel = mouse.scroll.ReadValue().y;
+            if (overMap && wheel != 0)
+            {
+                OperatorControls.Zoom(Mathf.Exp(-wheel * .0015f));
+                mobileMapManualUntil = Time.unscaledTime + MobileMapReturnSeconds;
+                mobileMapNeedsReturn = true;
+            }
+            if (mouse.leftButton.wasReleasedThisFrame) mobileMousePanning = false;
+            if (mouse.leftButton.wasPressedThisFrame) mobileMousePanning = overMap;
+            if (mobileMousePanning && mouse.leftButton.isPressed)
+            {
+                Vector2 delta = mouse.delta.ReadValue();
+                if (delta.sqrMagnitude > .01f)
+                {
+                    OperatorControls.Pan(delta);
+                    mobileMapManualUntil = Time.unscaledTime + MobileMapReturnSeconds;
+                    mobileMapNeedsReturn = true;
+                }
+            }
+        }
+
         private void TrackFocusedVehicle()
         {
-            if (OperatorControls == null || focusVehicleId == null || !string.IsNullOrEmpty(map?.LastError)) return;
-            if (mobileVehicleViews.TryGetValue(focusVehicleId, out var view) && view.root != null && view.placed)
-                OperatorControls.TrackMapPoint(view.root.position, PassengerViewMeters, true);
+            if (OperatorControls == null || Time.unscaledTime < mobileMapManualUntil) return;
+            if (focusVehicleId != null && string.IsNullOrEmpty(map?.LastError))
+            {
+                if (mobileVehicleViews.TryGetValue(focusVehicleId, out var view) && view.root != null && view.placed)
+                {
+                    OperatorControls.TrackMapPoint(view.root.position, PassengerViewMeters, true);
+                    mobileMapNeedsReturn = false;
+                }
+            }
+            else if (focusVehicleId == null && mobileMapNeedsReturn)
+            {
+                OperatorControls.TrackMapPoint(framingBounds.center, fittedSize);
+                mobileMapNeedsReturn = false;
+            }
         }
 
         // The current step's dot grows (and its halo fades in) over a short ease instead of jumping.
@@ -3174,7 +3290,7 @@ namespace InhaExpress.Client.Presentation
 
         private void LateUpdate()
         {
-            if (mobile) { UpdateMobileVehicles(); UpdateMobilePedestrians(); TrackFocusedVehicle(); AnimateMobileSteps(); }
+            if (mobile) { HandleMobileMapGestures(); UpdateMobileVehicles(); UpdateMobilePedestrians(); TrackFocusedVehicle(); AnimateMobileSteps(); }
             else SyncDisplayPedestrians();
             if (worldCamera == null || safeRoot == null) return;
             // Map-projected overlays belong to the single overview camera only.

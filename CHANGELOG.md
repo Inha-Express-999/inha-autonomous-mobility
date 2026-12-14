@@ -1,5 +1,14 @@
 # 변경 이력
 
+## 0.6.16.8 · 2026-12-14 · 모바일 경로선 표시 및 드래그·핀치 줌·10초 자동 복귀
+
+- 작업(모바일 UI·지도): `WebClientHud.BuildMobile`과 `RefreshPassengerFocus`에 `CampusRouteOverlay`를 연결해 모바일 지도 영역에서도 배차된 차량의 남은 경로를 표시한다.
+- 작업(모바일 제스처): `WebClientHud.HandleMobileMapGestures` 및 `TrackFocusedVehicle`을 추가해 1손가락 드래그(및 에디터 마우스) 지도 이동, 2손가락 핀치 줌인/줌아웃, 10초 무입력 시 내 차량 또는 캠퍼스 전체 보기로 자동 복귀하도록 구현했다.
+- 작업(지도): `VERSION`(`0.6.16.8`)에 맞춰 `maps/inha_osm_runtime/manifest.json`을 `campus_sim.map_builder`로 재생성했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: `.\.venv\Scripts\python.exe -m campus_sim.map_builder` 실행, `campus_sim.desktop_server` 기동 및 `/v1/desktop/info` 응답(`OK=True`) 확인.
+- 미검증/한계: Unity Editor C# 컴파일 및 모바일 실기기 터치·핀치·경로선 육안 확인은 미실행.
+
 ## 0.6.16.7 · 2026-12-14 · 모바일 보행자 프리팹 사전 로드 및 동기화 진단 로그
 
 - 작업(Unity): `WebClientHud.Build()`에서 `Pedestrians/CrossingVisual` 프리팹을 미리 로드(`mobilePedestrianPrefab`)해 보행자 트리거 수신 시 `LateUpdate()` 내 동기 리소스 로드로 인한 iOS 프레임 멈춤/HTTP 타임아웃을 방지했다.
