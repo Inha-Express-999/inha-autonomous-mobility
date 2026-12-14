@@ -48,6 +48,8 @@ namespace InhaExpress.Client.Presentation
             return panel;
         }
 
+        public bool IsOpen => overlay != null && overlay.gameObject.activeSelf;
+
         public void OpenSettings()
         {
             Open(settings, close.gameObject);

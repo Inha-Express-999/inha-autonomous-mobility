@@ -1,5 +1,12 @@
 # 변경 이력
 
+## 0.6.16.9 · 2026-12-14 · ClientSettingsPanel.IsOpen 컴파일 오류 수정
+
+- 작업(Unity): `ClientSettingsPanel`에 `public bool IsOpen => overlay != null && overlay.gameObject.activeSelf;`를 추가해 `WebClientHud.HandleMobileMapGestures()`의 `CS1061` 컴파일 오류를 해결했다.
+- 호환성/마이그레이션: 변경 없음.
+- 검증: `ClientSettingsPanel.Open()`의 `overlay.gameObject.activeSelf` 상태 확인.
+- 미검증/한계: Unity Editor 재컴파일 완료 및 플레이테스트는 미실행.
+
 ## 0.6.16.8 · 2026-12-14 · 모바일 경로선 표시 및 드래그·핀치 줌·10초 자동 복귀
 
 - 작업(모바일 UI·지도): `WebClientHud.BuildMobile`과 `RefreshPassengerFocus`에 `CampusRouteOverlay`를 연결해 모바일 지도 영역에서도 배차된 차량의 남은 경로를 표시한다.
