@@ -1,5 +1,12 @@
 # 변경 이력
 
+## 0.6.16.12 · 2026-12-14 · 모바일 경로선 뷰포트 정렬 수정 및 자동 복귀 5초 변경
+
+- 작업(Unity): `WebClientHud.LateUpdate()`에서 모바일 `routeLayer` 앵커를 `worldCamera.rect` 기준 `(view.x, view.y)~(view.xMax, view.yMax)`로 직접 적용해 경로선이 전체 화면으로 어긋나던 문제를 수정했다. 모바일 경로선 색상을 배정 차량(`V01`/`V02`/`V03`) 색상에 맞추고, 지도 조작 후 자동 복귀 시간(`MobileMapReturnSeconds`)을 `10s → 5s`로 변경했다.
+- 호환성/마이그레이션: 통신·물리 프로토콜·설정 스키마 변경 없음. `maps/inha_osm_runtime/manifest.json`의 `VERSION` 해시와 `build_project_version`을 갱신했다.
+- 검증: `git diff` 및 `campus_sim.map_builder` 실행 확인.
+- 미검증/한계: Unity Editor 재컴파일, 모바일 빌드 및 실기기 경로선 표시 확인은 미실행.
+
 ## 0.6.16.11 · 2026-12-14 · AGENTS.md 버전 동기화·map_builder 필수 체크리스트 명기
 
 - 작업(문서): `AGENTS.md`의 버전 규칙에 버전 동기화 대상 파일 목록, `campus_sim.map_builder` 실행(`manifest.json` `VERSION` 해시 동기화), 서버 `/v1/desktop/info` 기동 검증 체크리스트를 명시했다.

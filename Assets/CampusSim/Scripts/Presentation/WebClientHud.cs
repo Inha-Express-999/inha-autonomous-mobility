@@ -19,7 +19,7 @@ namespace InhaExpress.Client.Presentation
         // Mobile: orthographic half-height (m) of the map while it follows the passenger's dispatched vehicle.
         // Mobile: the bottom sheet covers the screen below this fraction; the map fills the rest.
         private const float MobileSheetTop = .56f;
-        private const float MobileMapReturnSeconds = 10f;
+        private const float MobileMapReturnSeconds = 5f;
         private static string MobileFooter => $"v{Application.version}    © OpenStreetMap contributors";
         private const float PassengerFocusViewMeters = 20f;   // following the car: the street around it reads
         private const float PassengerServiceViewMeters = 8f;  // boarding / alighting: close on the car and the stop
@@ -2571,6 +2571,11 @@ namespace InhaExpress.Client.Presentation
             {
                 bool showRoute = vehicle != null && vehicle.observation_fresh &&
                     vehicle.phase != "READY" && vehicle.phase != "CHARGING";
+                if (vehicle != null)
+                {
+                    int colorIndex = vehicle.id == "V02" ? 1 : vehicle.id == "V03" ? 2 : 0;
+                    routeOverlays[0].color = VehicleColors[colorIndex];
+                }
                 routeOverlays[0].SetRoute(worldCamera, vehicle?.mission_id,
                     vehicle?.route_unity, vehicle?.route_progress_m ?? 0, showRoute);
             }
@@ -3324,8 +3329,16 @@ namespace InhaExpress.Client.Presentation
                     overlay.ShowOverview = overview || inset && (OperatorControls.FleetView ||
                         OperatorControls.SelectedVehicle?.OperatorVehicleId == "V0" + (i + 1));
                     var clip = (RectTransform)overlay.transform.parent;
-                    clip.anchorMin = new Vector2((view.x - area.x) / area.width, (view.y - area.y) / area.height);
-                    clip.anchorMax = new Vector2((view.xMax - area.x) / area.width, (view.yMax - area.y) / area.height);
+                    if (mobile)
+                    {
+                        clip.anchorMin = new Vector2(view.x, view.y);
+                        clip.anchorMax = new Vector2(view.xMax, view.yMax);
+                    }
+                    else
+                    {
+                        clip.anchorMin = new Vector2((view.x - area.x) / area.width, (view.y - area.y) / area.height);
+                        clip.anchorMax = new Vector2((view.xMax - area.x) / area.width, (view.yMax - area.y) / area.height);
+                    }
                     clip.offsetMin = clip.offsetMax = Vector2.zero;
                 }
             }
